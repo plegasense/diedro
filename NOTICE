@@ -2,6 +2,7 @@ Diedro — planos de fabricación desde STEP.
 Copyright (C) 2026 Plegasense. Licencia: GNU GPL v3.0 o posterior (ver LICENSE).
 Contacto: plegasense@gmail.com
 Los textos de licencia (carpeta LICENSES/ del repositorio) van dentro de la app en assets/licenses/ y se muestran en Ajustes > Licencias y privacidad.
+Piezas de ejemplo (android/app/src/main/assets/ejemplos/*.step): propias de Diedro, generadas con core/tools/gen_ejemplos.cpp; Copyright (C) 2026 Plegasense, GPL v3.0 o posterior.
 
 Componentes de terceros:
 - Open CASCADE Technology 7.9.3 — LGPL 2.1 con excepción OCCT (https://dev.opencascade.org; textos en LICENSES/LGPL-2.1.txt y LICENSES/OCCT-LGPL-exception.txt). Enlazado estáticamente y sin modificar;
@@ -9,6 +10,7 @@ Componentes de terceros:
 - osifont (variante osifont-lgpl3fe, subconjunto, con 7 glifos propios) — GNU LGPL v3 con excepción de fuente GPL: los documentos (PDF) que incrustan la fuente
   no quedan cubiertos por la GPL por ello. Fuente: https://hikikomori82.github.io/osifont/ (textos en LICENSES/LGPL-3.0.txt y LICENSES/osifont-NOTICE.txt)
 - Noto Sans / Noto Sans CJK (contornos vectoriales para ja, ko, zh, th, hi) — SIL Open Font License 1.1 (texto en LICENSES/OFL-1.1-Noto.txt). Copyright 2012 Google Inc. y The Noto Project Authors; Adobe Source Han Sans, Copyright Adobe.
+  Permiso adicional (GPL-3.0 §7): se permite combinar y distribuir este programa con los datos de contornos Noto bajo OFL-1.1 incluidos en core/src/notice_paths.cpp.
 - LLVM libc++ (NDK) — Apache License 2.0 con excepción LLVM (LICENSES/LLVM-libcxx-LICENSE.txt).
 - Flutter, Dart y paquetes de pub — BSD-3-Clause, MIT, Apache 2.0 y otras permisivas; textos y avisos completos en LICENSES/THIRD_PARTY_NOTICES-flutter.txt (el mismo fichero va dentro del APK).
 - AndroidX (androidx.*) y kotlinx-coroutines / Kotlin runtime (Apache License 2.0; Copyright The Android Open Source Project y JetBrains s.r.o.). Texto en LICENSES/Apache-2.0.txt.

@@ -44,6 +44,13 @@ final class Loader extends FrameLayout {
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Ui.dp(c, 300), -2, Gravity.CENTER); addView(card, lp);
     }
 
+    /** Botón «Cancelar» (solo en la primera generación de un modelo: no hay ediciones que perder). */
+    void cancelable(Runnable r) {
+        TextView b = Ui.text(getContext(), I18n.tr("Cancelar"), 15, Ui.TEAL, true); b.setGravity(Gravity.CENTER);
+        int p = Ui.dp(getContext(), 12); b.setPadding(p, p, p, p); b.setOnClickListener(v -> r.run()); Ui.press(b);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2); lp.topMargin = p; ((LinearLayout) getChildAt(0)).addView(b, lp);
+    }
+
     void show(FrameLayout root) { root.addView(this, -1, -1); animate().alpha(1f).setDuration(250).start(); spin.startAnim(); post(tick); postDelayed(rotate, 6000); }
     void hide(FrameLayout root) { removeCallbacks(tick); removeCallbacks(rotate); spin.stopAnim(); animate().alpha(0f).setDuration(200).withEndAction(() -> root.removeView(this)).start(); }
 }

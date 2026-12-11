@@ -81,17 +81,18 @@ int main(int argc, char** argv) {
     if (!gear && (std::getenv("DIEDRO_FORCE_PRISM") || chooseEnginePrism(argv[1], p))) {
         std::string e;
         d = layoutPrism(argv[1], m, e);
+        if (!e.empty() && std::getenv("DIEDRO_DBG")) std::fprintf(stderr, "PRISM err: %s\n", e.c_str());
         if (e.empty()) prism = true;
-        else if (!p.error.empty()) { std::printf("ERROR %s\n", e.c_str()); return 1; }
+        else if (!p.error.empty() || e.find("no cabe") != std::string::npos) { std::printf("ERROR %s\n", e.c_str()); return 1; }   // «no cabe»: el torneado inventaría vistas
     }
     if (!prism && !gear && !p.error.empty()) { std::printf("ERROR %s\n", p.error.c_str()); return 1; }
     for (auto& h : p.rholes) std::printf("RHOLE z=%g ang=%.1f r=%g depth=%g thru=%d\n", h.z, h.ang * 57.29578, h.r, h.depth, (int)h.through);
     for (auto& k : p.cuts) std::printf("CUT slot=%d ang=%.1f h=%g w=%g z=%g..%g\n", (int)k.slot, k.ang * 57.29578, k.h, k.w, k.z0, k.z1);
     if (std::getenv("DIEDRO_SEGS")) for (auto& g : p.segs) std::printf("SEG kind=%d inner=%d z=%g..%g r=%g..%g\n", (int)g.kind, (int)g.inner, g.z0, g.z1, g.r0, g.r1);
     if (!prism && !gear) d = layout(p, m);
-    if (!prism && !gear) {   // torneado inválido (pieza no de revolución, p. ej. pistón): si el motor prismático la entiende, mejor ese
+    if (!prism && !gear) {   // torneado inválido (pieza no de revolución, p. ej. pistón, chapa en C): sus vistas serían inventadas; las del prismático son reales
         bool nt = false; for (auto& w : d.warnings) if (w == tr("PIEZA NO TORNEADA: predominan rasgos que no son de revolución; este plano NO es válido para fabricar.", m.lang)) nt = true;
-        if (nt) { std::string e2; Drawing d2 = layoutPrism(argv[1], m, e2); bool bad = !e2.empty(); for (auto& w : d2.warnings) if (w == tr("PIEZA NO PRISMÁTICA: predominan rasgos sin acotar; este plano NO es válido para fabricar.", m.lang)) bad = true; if (!bad) { d = d2; prism = true; } }
+        if (nt) { std::string e2; Drawing d2 = layoutPrism(argv[1], m, e2); if (e2.empty() && turnedFallbackOk(d2, p, m.lang)) { d = d2; prism = true; } }
     }
     progress(70, 3);
     if (!std::getenv("DIEDRO_NO_ISO")) { addIsoStep(d, argv[1]); if (!std::getenv("DIEDRO_NO_BAL")) balanceViews(d); }
@@ -100,7 +101,7 @@ int main(int argc, char** argv) {
         for (size_t i; (i = o.find("\\t")) != std::string::npos;) o.replace(i, 2, "\t");
         for (size_t i; (i = o.find("\\n")) != std::string::npos;) o.replace(i, 2, "\n");
         applyEdits(d, 0, o);
-        std::printf("%s", editInfo(d, 0).substr(0, 4000).c_str());
+        std::printf("%s", editInfo(d, 0).substr(0, std::getenv("DIEDRO_EDIT_ALL") ? std::string::npos : 4000).c_str());
     }
     progress(86, 4);
     std::string pdf; std::vector<Drawing> allp{d};
@@ -122,6 +123,7 @@ int main(int argc, char** argv) {
     }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::printf("OK %s escala=%g tiempo=%.0fms L=%g segs=%zu\n", d.sheetName.c_str(), d.scale, ms, p.length, p.segs.size());
+    if (std::getenv("DIEDRO_SEGS")) for (auto& g : p.segs) std::printf("SEG k=%d in=%d z %.3f..%.3f r %.3f..%.3f\n", (int)g.kind, (int)g.inner, g.z0, g.z1, g.r0, g.r1);
     if (prism) std::puts("PRISMA");
     { Classification c = classifyStep(argv[1]); if (c.error.empty()) std::printf("GRUPO G%d %s conf=%.2f | %s\n", c.group, groupName(c.group), c.conf, c.reason.c_str()); }
     { Classification c = classifyStep(argv[1]); if (c.error.empty() && c.group == 4 && c.cut.ok) { const CutInfo& k = c.cut; std::printf("CORTE kind=%d w=%.3f h=%.3f lmax=%.3f lmin=%.3f e1=%.2f,%.2f e2=%.2f,%.2f t=%.3f,%.3f\n", k.kind, k.w, k.h, k.lenMax, k.lenMin, 90 - std::fabs(k.tilt[0][0]), 90 - std::fabs(k.tilt[0][1]), 90 - std::fabs(k.tilt[1][0]), 90 - std::fabs(k.tilt[1][1]), k.t1, k.t2); } }

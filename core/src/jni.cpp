@@ -129,13 +129,13 @@ extern "C" JNIEXPORT jstring JNICALL Java_app_diedro_planos_Native_generate(JNIE
             std::string e;
             d = layoutPrism(str(env, step), m, e);
             if (e.empty()) prism = true;
-            else if (!p.error.empty()) { out << "ERROR " << e; return mkstr(env, out.str().c_str()); }
+            else if (!p.error.empty() || e.find("no cabe") != std::string::npos) { out << "ERROR " << e; return mkstr(env, out.str().c_str()); }
         }
         if (!gear && !prism && !p.error.empty()) { out << "ERROR " << p.error; return mkstr(env, out.str().c_str()); }
         if (!prism && !gear) d = layout(p, m);
-    if (!prism && !gear) {   // torneado inválido (pieza no de revolución, p. ej. pistón): si el motor prismático la entiende, mejor ese
+    if (!prism && !gear) {   // torneado inválido (pieza no de revolución, p. ej. pistón, chapa en C): sus vistas serían inventadas; las del prismático son reales
         bool nt = false; for (auto& w : d.warnings) if (w == tr("PIEZA NO TORNEADA: predominan rasgos que no son de revolución; este plano NO es válido para fabricar.", m.lang)) nt = true;
-        if (nt) { std::string e2; Drawing d2 = layoutPrism(str(env, step), m, e2); bool bad = !e2.empty(); for (auto& w : d2.warnings) if (w == tr("PIEZA NO PRISMÁTICA: predominan rasgos sin acotar; este plano NO es válido para fabricar.", m.lang)) bad = true; if (!bad) { d = d2; prism = true; } }
+        if (nt) { std::string e2; Drawing d2 = layoutPrism(str(env, step), m, e2); if (e2.empty() && turnedFallbackOk(d2, p, m.lang)) { d = d2; prism = true; } }
     }
         progress(70, 3); addIsoStep(d, str(env, step)); balanceViews(d);
         std::vector<Drawing> pg{d};

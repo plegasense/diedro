@@ -594,18 +594,19 @@ class CadMeasureCard extends StatelessWidget {
   }
 }
 
-Future<void> _sheet(BuildContext context, Widget child) {
+Future<void> _sheet(BuildContext context, Widget child, {bool clear = false}) {
   return showModalBottomSheet<void>(
     context: context,
+    barrierColor: clear ? Colors.transparent : null,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
     builder: (ctx) => SafeArea(
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.all(clear ? 8 : 12),
         child: Glass(
           radius: 26,
           color: const Color(0xEB101B1F),
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+          padding: clear ? const EdgeInsets.fromLTRB(16, 10, 16, 4) : const EdgeInsets.fromLTRB(20, 18, 20, 16),
           child: child,
         ),
       ),
@@ -703,10 +704,7 @@ Future<void> showSectionSheet(BuildContext context, CadController c) {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _title(
-            tr('Sección'),
-            sub: tr('Corta la pieza con un plano para ver el interior'),
-          ),
+          _title(tr('Sección')),
           Wrap(
             spacing: 8,
             children: [
@@ -757,6 +755,7 @@ Future<void> showSectionSheet(BuildContext context, CadController c) {
         ],
       ),
     ),
+    clear: true,   // se ve cómo corta: sin oscurecer ni comerse medio 3D
   );
 }
 

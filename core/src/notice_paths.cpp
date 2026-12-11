@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later AND OFL-1.1
 // Copyright (C) Plegasense
 // GENERADO por core/tools/gen_notice_paths.py (HarfBuzz + Noto Sans, OFL 1.1). No editar a mano.
 #include "notice_paths.hpp"

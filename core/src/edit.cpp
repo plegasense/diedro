@@ -359,7 +359,16 @@ void applyEdits(Drawing& d, int page, const std::string& ops) {
         auto f = split(ln);
         if (f.size() < 3 || (int)num(f, 1) != page) continue;
         const std::string& c = f[0];
-        if (c == "M" && f.size() >= 5) moveGroup(d, (int)num(f, 2), num(f, 3), num(f, 4));
+        if (c == "M" && f.size() >= 5) {   // la vista no puede salirse del marco (quedaría recortada)
+            const int g = (int)num(f, 2);
+            double dx = num(f, 3), dy = num(f, 4);
+            const Box b = groupBox(d, g);
+            if (b.ok()) {
+                dx = std::max(std::min(0.0, 20 - b.x0), std::min(std::max(0.0, d.sheetW - 10 - b.x1), dx));
+                dy = std::max(std::min(0.0, 10 - b.y0), std::min(std::max(0.0, d.sheetH - 10 - b.y1), dy));
+            }
+            moveGroup(d, g, dx, dy);
+        }
         else if (c == "S" && f.size() >= 4) {
             const int g = (int)num(f, 2);
             const double k = num(f, 3);
@@ -400,8 +409,8 @@ void applyEdits(Drawing& d, int page, const std::string& ops) {
             auto P = [&](double a, double b, double& x, double& y) { x = ax ? b : a; y = ax ? a : b; };
             const double s1 = pos >= b1 ? 1 : -1, s2 = pos >= b2 ? 1 : -1;
             double px, py, qx, qy;
-            P(a1, b1 + s1, px, py); P(a1, pos + s1 * 1.5, qx, qy); addLine(d, g, px, py, qx, qy, 0.25, LineType::Continuous);
-            P(a2, b2 + s2, px, py); P(a2, pos + s2 * 1.5, qx, qy); addLine(d, g, px, py, qx, qy, 0.25, LineType::Continuous);
+            P(a1, b1 + s1, px, py); P(a1, pos + s1 * 1.5, qx, qy); if (std::fabs(pos - b1) > 1) addLine(d, g, px, py, qx, qy, 0.25, LineType::Continuous);
+            P(a2, b2 + s2, px, py); P(a2, pos + s2 * 1.5, qx, qy); if (std::fabs(pos - b2) > 1) addLine(d, g, px, py, qx, qy, 0.25, LineType::Continuous);
             double lx1, ly1, lx2, ly2; P(a1, pos, lx1, ly1); P(a2, pos, lx2, ly2);
             addLine(d, g, lx1, ly1, lx2, ly2, 0.25, LineType::Continuous);
             const double ux = (lx2 - lx1) / std::hypot(lx2 - lx1, ly2 - ly1), uy = (ly2 - ly1) / std::hypot(lx2 - lx1, ly2 - ly1);
@@ -458,8 +467,8 @@ void applyEdits(Drawing& d, int page, const std::string& ops) {
             if (L < 0.5) continue;
             const double ux = (x2 - x1) / L, uy = (y2 - y1) / L, nx = -uy, ny = ux, sg = off >= 0 ? 1 : -1;
             const double ax = x1 + nx * off, ay = y1 + ny * off, bx = x2 + nx * off, by = y2 + ny * off;
-            addLine(d, g, x1 + nx * sg, y1 + ny * sg, ax + nx * sg * 1.5, ay + ny * sg * 1.5, 0.25, LineType::Continuous);
-            addLine(d, g, x2 + nx * sg, y2 + ny * sg, bx + nx * sg * 1.5, by + ny * sg * 1.5, 0.25, LineType::Continuous);
+            if (std::fabs(off) > 1) addLine(d, g, x1 + nx * sg, y1 + ny * sg, ax + nx * sg * 1.5, ay + ny * sg * 1.5, 0.25, LineType::Continuous);
+            if (std::fabs(off) > 1) addLine(d, g, x2 + nx * sg, y2 + ny * sg, bx + nx * sg * 1.5, by + ny * sg * 1.5, 0.25, LineType::Continuous);
             addLine(d, g, ax, ay, bx, by, 0.25, LineType::Continuous);
             arrowAt(d, g, ax, ay, ux, uy);
             arrowAt(d, g, bx, by, -ux, -uy);

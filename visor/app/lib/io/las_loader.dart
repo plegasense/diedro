@@ -8,8 +8,7 @@ import '../model/cloud_info.dart';
 import 'mesh_data_extra.dart';
 import '../l10n/l10n.dart';
 
-/// Lectura de LAS 1.0–1.4 (formatos de punto 0–10). Los LAZ se descomprimen antes (ver
-/// `laz_glue.dart`) y llegan aquí ya como registros LAS.
+/// Lectura de LAS 1.0–1.4 (formatos de punto 0–10). Los LAZ no están soportados.
 const int kMaxCloudPoints = 4000000;
 
 /// Cabecera y VLR de un archivo LAS.

@@ -163,7 +163,6 @@ public class MainActivity extends Activity {
         if (m != 0 && step == null) return;
         mode = m;
         if (m != 0 && ed.on) toggleEdit();
-        if (dwrapV != null) { dwrapV.setVisibility(m != 0 ? View.GONE : View.VISIBLE); ewrapV.setVisibility(m != 0 ? View.GONE : View.VISIBLE); }
         if (m == 0) hide3d(); else { visorBox.setVisibility(View.VISIBLE); show3d(); }
         viewerBox.setVisibility(m == 2 ? View.GONE : View.VISIBLE);
         layoutPanes();
@@ -172,11 +171,12 @@ public class MainActivity extends Activity {
             modeBtn[i].setBackground(on ? Ui.rr(this, Ui.TEAL, 20) : null);
             modeBtn[i].setTextColor(on ? 0xFF06201C : Ui.TEXT);
         }
+        luegoPistas();
     }
 
     private void layoutPanes() {
         android.content.res.Configuration cf = getResources().getConfiguration();
-        boolean land = cf.screenWidthDp > cf.screenHeightDp, wide = cf.screenWidthDp >= 700;
+        boolean land = cf.screenWidthDp > cf.screenHeightDp, wide = cf.screenWidthDp >= 1000;   // tableta en vertical: Datos abajo, o el plano quedaba en un cuarto de pantalla
         body.setOrientation(land ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         boolean both = mode == 1;
         int dh = (int) (getResources().getDisplayMetrics().heightPixels * 0.5f);
@@ -187,6 +187,8 @@ public class MainActivity extends Activity {
         drawer.setLayoutParams(dl);
         boolean showDrawer = drawerOpen && mode == 0;
         drawer.setVisibility(showDrawer ? View.VISIBLE : View.GONE);
+        dataBtn.setBackground(showDrawer ? Ui.rr(this, Ui.TEAL, 20) : null);
+        dataBtn.setTextColor(showDrawer ? 0xFF06201C : Ui.TEXT);
         body.setPadding(0, 0, showDrawer && (wide || land) ? dp(366) : 0, showDrawer && !(wide || land) ? dh + dp(6) : 0);
         for (View p : new View[]{viewerBox, visorBox}) {
             LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(land ? 0 : -1, land ? -1 : 0, 1f);
@@ -202,8 +204,6 @@ public class MainActivity extends Activity {
 
     private void setDrawer(boolean open) {
         drawerOpen = open;
-        dataBtn.setBackground(open ? Ui.rr(this, Ui.TEAL, 20) : null);
-        dataBtn.setTextColor(open ? 0xFF06201C : Ui.TEXT);
         layoutPanes();
     }
 
@@ -241,11 +241,13 @@ public class MainActivity extends Activity {
         rootFrame.setBackground(bg());
         buildUi();
         setContentView(rootFrame);
+        primerArranque(b);
         handleIntent(getIntent());
         rootFrame.setOnApplyWindowInsetsListener((v, in) -> { v.setPadding(0, in.getSystemWindowInsetTop(), 0, in.getSystemWindowInsetBottom()); return in; });
     }
 
     private void buildUi() {
+        if (pistas != null) pistas.cerrar(false);
         rootFrame.removeAllViews();
         home = buildHome();
         work = buildWork();
@@ -287,6 +289,7 @@ public class MainActivity extends Activity {
             + "\n\nAndroidX and kotlinx-coroutines/Kotlin runtime: Apache-2.0 (Copyright The Android Open Source Project, JetBrains s.r.o.)."
             + "\n\nReLinker (Keepsafe) and Material Icons font (Google): Apache-2.0."
             + "\n\nFlutter, Dart and Flutter packages: BSD-3-Clause, MIT, Apache-2.0 and other permissive licences (Copyright The Flutter and Dart authors); full notices in LICENSES/THIRD_PARTY_NOTICES-flutter.txt of the repository."
+            + "\n\nSample parts included in the app: made for Diedro by Plegasense (GPL v3 or later)."
             + "\n\n" + "Source code and full licence texts (files LICENSE, NOTICE and LICENSES): https://github.com/plegasense/diedro";
         TextView tv = Ui.text(this, txt, 13, Ui.TEXT, false);
         tv.setPadding(0, dp(14), 0, 0);
@@ -436,7 +439,24 @@ public class MainActivity extends Activity {
         about.setPadding(dp(14), dp(10), dp(14), dp(10));
         Ui.press(about);
         about.setOnClickListener(x -> acercaDe());
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, -2); alp.topMargin = dp(22);
+        WrapLayout extra = new WrapLayout(this);
+        for (int i = 0; i < 2; i++) {
+            final boolean again = i == 0;
+            TextView c = Ui.text(this, t(again ? "Ver el tutorial" : "Ejemplos"), 14, Ui.TEXT, false);
+            c.setBackground(Ui.rr(this, Ui.SURFACE2, 14));
+            c.setPadding(dp(14), dp(10), dp(14), dp(10));
+            Ui.press(c);
+            c.setOnClickListener(x -> {
+                d.dismiss();
+                if (!again) { ejemplos(); return; }
+                prefs().edit().remove("pista_plano").remove("pista_hojas").remove("pista_3d").remove("pista_editar").apply();   // las pistas vuelven a salir
+                showTutorial();
+            });
+            extra.addView(c);
+        }
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(-1, -2); xlp.topMargin = dp(22);
+        box.addView(extra, xlp);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, -2); alp.topMargin = dp(8);
         box.addView(about, alp);
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
@@ -462,14 +482,158 @@ public class MainActivity extends Activity {
 
     private static String t(String es) { return I18n.tr(es); }
 
+    // ---------------------------------------------------------------- presentación, pistas y ejemplos
+    private Tutorial tutorial;
+    private Pistas pistas;
+    private View segsV, gearV, hintMover, hintCota, hintUndo;
+    private final Runnable lanzaPistas = this::mostrarPistas;
+
+    private android.content.SharedPreferences prefs() { return getSharedPreferences("diedro", MODE_PRIVATE); }
+
+    private static boolean conArchivo(Intent in) {
+        return in != null && (Intent.ACTION_VIEW.equals(in.getAction()) || Intent.ACTION_SEND.equals(in.getAction()));
+    }
+
+    /** La presentación sale solo en una instalación nueva: ni a quien actualiza ni a quien llega con un archivo. */
+    private void primerArranque(Bundle b) {
+        if (prefs().getBoolean("tutorial", false) || (b == null && conArchivo(getIntent()))) return;
+        try {
+            android.content.pm.PackageInfo i = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (i.firstInstallTime != i.lastUpdateTime) { prefs().edit().putBoolean("tutorial", true).apply(); return; }
+        } catch (Exception ignored) {}
+        showTutorial();
+    }
+
+    private void showTutorial() {
+        if (tutorial != null) return;
+        if (pistas != null) pistas.cerrar(false);
+        tutorial = new Tutorial(this, this::pick, this::ejemplos, () -> {
+            tutorial = null;
+            prefs().edit().putBoolean("tutorial", true).apply();
+            luegoPistas();
+        });
+        tutorial.show(rootFrame);
+    }
+
+    private void luegoPistas() {
+        rootFrame.removeCallbacks(lanzaPistas);
+        rootFrame.postDelayed(lanzaPistas, 700);
+    }
+
+    /** Un grupo cada vez, según lo que haya en pantalla; al terminarlo se mira si toca otro. */
+    private void mostrarPistas() {
+        if (tutorial != null || pdf == null || work.getVisibility() != View.VISIBLE) return;
+        if (pistas == null) pistas = new Pistas(rootFrame, () -> drawer);
+        if (pistas.visibles()) return;
+        java.util.ArrayList<Pistas.Paso> l = new java.util.ArrayList<>();
+        String grupo;
+        final boolean globos = !markFrac.isEmpty(), marca = globos || !holeRefs.isEmpty(), traza = !viewRefs.isEmpty();
+        if (mode != 0 && !prefs().getBoolean("pista_3d", false) && (marca || traza)) {
+            // Solo lo que este plano hace de verdad: sin agujeros ni globos no se marca nada, y sin vistas enlazadas no hay traza de sección.
+            grupo = "pista_3d";
+            if (globos) l.add(new Pistas.Paso(() -> visorBox, t("Del 3D al plano"), t("Toca una pieza y se marca en el plano.")));
+            else if (marca) l.add(new Pistas.Paso(() -> visorBox, t("Del plano al 3D"), t("Toca un agujero del plano y verás su medida en 3D.")));
+            if (traza) l.add(new Pistas.Paso(() -> visorBox, t("Sección"), t("Corta con Sección y verás en el plano por dónde pasa.")));
+        } else if (mode == 0 && ed.on) {
+            if (prefs().getBoolean("pista_editar", false)) return;
+            grupo = "pista_editar";
+            l.add(new Pistas.Paso(() -> hintMover, t("Mover"), t("Toca una vista y arrástrala.")));
+            l.add(new Pistas.Paso(() -> hintCota, t("Cota"), t("Elige el tipo y toca aristas, círculos o puntos.")));
+            l.add(new Pistas.Paso(() -> hintUndo, t("Deshacer"), t("↶ y ↷ deshacen y rehacen.")));
+        } else if (!prefs().getBoolean("pista_plano", false)) {
+            grupo = "pista_plano";
+            l.add(new Pistas.Paso(() -> segsV, t("Plano y 3D"), t("Mira el plano, la pieza en 3D o las dos a la vez.")));
+            l.add(new Pistas.Paso(() -> dwrapV, t("Datos"), t("Pon nombre, material y tolerancia general. Toca una cota de la lista para darle tolerancia o ajuste.")));
+            l.add(new Pistas.Paso(() -> ewrapV, t("Editar"), t("Mueve vistas y añade cotas, textos y flechas.")));
+            l.add(new Pistas.Paso(() -> saveBtn, t("Guardar"), t("Guarda en PDF, DXF o SVG, o el proyecto para seguir otro día.")));
+            l.add(new Pistas.Paso(() -> gearV, t("Ajustes"), t("Aquí eliges papel, primer o tercer diedro, unidades e idioma.")));
+        } else if (mode != 2 && !prefs().getBoolean("pista_hojas", false)) {
+            grupo = "pista_hojas";
+            l.add(new Pistas.Paso(() -> rail, t("Hojas"), t("Cada miniatura es una hoja. Tócala para verla.")));
+        } else return;
+        final String g = grupo;
+        pistas.mostrar(l, () -> { prefs().edit().putBoolean(g, true).apply(); luegoPistas(); });
+    }
+
+    private static final String[][] EJEMPLOS = {
+            {"eje", "Eje escalonado", "Pieza torneada"},
+            {"escuadra", "Escuadra con taladros", "Pieza fresada"},
+            {"conjunto", "Eje con dos soportes", "Conjunto: globos y lista de piezas"}};
+
+    private void ejemplos() {
+        android.app.Dialog d = new android.app.Dialog(this);
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(20), dp(22), dp(20));
+        box.setBackground(Ui.rr(this, Ui.SURFACE, 28));
+        box.addView(Ui.text(this, t("Ejemplos"), 22, Ui.TEXT, true));
+        for (String[] e : EJEMPLOS) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.VERTICAL);
+            r.setBackground(Ui.rr(this, Ui.SURFACE2, 14));
+            r.setPadding(dp(16), dp(12), dp(16), dp(12));
+            r.addView(Ui.text(this, t(e[1]), 16, Ui.TEXT, true));
+            r.addView(Ui.text(this, t(e[2]), 13, Ui.MUTED, false));
+            r.setClickable(true);
+            r.setFocusable(true);
+            Ui.press(r);
+            r.setOnClickListener(x -> { d.dismiss(); abrirEjemplo(e[0], t(e[1])); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(10);
+            box.addView(r, lp);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        d.setContentView(sv);
+        android.view.Window w = d.getWindow();
+        w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        w.setLayout(Math.min(dp(460), getResources().getDisplayMetrics().widthPixels - dp(32)), -2);
+        w.setDimAmount(0.6f);
+        d.show();
+    }
+
+    /** Texto para una cadena de un STEP (ISO 10303-21: apóstrofo doblado, no ASCII como \X2\hhhh\X0\). */
+    private static String stepText(String s) {
+        StringBuilder b = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            if (c == '\'') b.append("''");
+            else if (c == '\\') b.append("\\\\");
+            else if (c >= 32 && c < 127) b.append(c);
+            else b.append(String.format(java.util.Locale.ROOT, "\\X2\\%04X\\X0\\", (int) c));
+        }
+        return b.toString();
+    }
+
+    /** Copia el ejemplo incluido, con los nombres de sus piezas en el idioma elegido, y lo abre como cualquier archivo. */
+    private void abrirEjemplo(String id, String nombre) {
+        try {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            try (InputStream in = getAssets().open("ejemplos/" + id + ".step")) { copy(in, bo); }
+            String s = bo.toString("ISO-8859-1")
+                    .replace("EJ_CONJUNTO", stepText(nombre)).replace("EJ_PIEZA", stepText(nombre))
+                    .replace("EJ_BASE", stepText(t("Base")))
+                    .replace("EJ_SOPORTE", stepText(t("Soporte")))
+                    .replace("EJ_EJE", stepText(t("Eje")));
+            File tmp = new File(getCacheDir(), "in.tmp" + (++loadId));
+            try (OutputStream out = new FileOutputStream(tmp)) { out.write(s.getBytes("ISO-8859-1")); }
+            ejemploNuevo = true;
+            openLocal(tmp, nombre.replace('/', '-') + ".step", null);
+        } catch (IOException e) {
+            Ui.snack(rootFrame, t("No se pudo leer el archivo:") + " " + e.getMessage(), true);
+        }
+    }
+
     // ---------------------------------------------------------------- portada
     private View homeLogo, homeGap; private TextView homeName;
     /** En horizontal (poca altura) la portada se compacta para que el botón Abrir siga visible. */
     private void fitHome() {
         if (homeLogo == null) return;
         boolean low = getResources().getConfiguration().screenHeightDp < 480;
-        homeLogo.getLayoutParams().width = homeLogo.getLayoutParams().height = dp(low ? 80 : 170);
-        homeGap.getLayoutParams().height = dp(low ? 4 : 36);
+        homeLogo.getLayoutParams().width = homeLogo.getLayoutParams().height = dp(low ? 56 : 170);
+        View home = (View) homeLogo.getParent();
+        home.setPadding(dp(24), dp(low ? 8 : 24), dp(24), dp(low ? 8 : 24));   // que quepa también «Probar con un ejemplo»
+        homeGap.getLayoutParams().height = dp(low ? 0 : 12);
         homeName.setTextSize(low ? 26 : 40); homeName.setPadding(0, dp(low ? 4 : 18), 0, dp(6));
         homeLogo.requestLayout();
     }
@@ -510,6 +674,16 @@ public class MainActivity extends Activity {
         lg.setScaleX(0.85f); lg.setScaleY(0.85f); lg.setAlpha(0f);
         lg.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(700).setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).start();
         Ui.rise(name, 2, 14); Ui.rise(tag, 3, 14); Ui.rise(open, 4, 24);
+        TextView sample = Ui.text(this, t("Probar con un ejemplo"), 15, Ui.TEAL, true);
+        sample.setGravity(Gravity.CENTER);
+        sample.setMinHeight(dp(44));
+        sample.setPadding(dp(16), dp(8), dp(16), dp(8));
+        sample.setClickable(true);
+        sample.setFocusable(true);
+        Ui.press(sample);
+        sample.setOnClickListener(v -> ejemplos());
+        c.addView(sample, new LinearLayout.LayoutParams(-2, -2));
+        Ui.rise(sample, 5, 24);
         View gap = new View(this);
         c.addView(gap, new LinearLayout.LayoutParams(1, dp(36)));
         homeName = name; homeGap = gap; fitHome();
@@ -566,7 +740,7 @@ public class MainActivity extends Activity {
         View back = iconBtn("‹");
         ((TextView) back).setTextSize(30);
         Ui.press(back);
-        back.setOnClickListener(v -> Ui.swap(home, work, false));
+        back.setOnClickListener(v -> salir(() -> Ui.swap(home, work, false)));
         bar.addView(back);
         headTitle = Ui.text(this, "", 18, Ui.TEXT, true);
         headTitle.setSingleLine(); headTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -608,6 +782,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(dp(44), dp(44));
         gl.rightMargin = dp(8);
         bar.addView(gw, gl);
+        gearV = gw;
         bar.addView(saveBtn);
         col.addView(bar);
         LinearLayout modes = new LinearLayout(this);
@@ -624,16 +799,17 @@ public class MainActivity extends Activity {
             segs.addView(modeBtn[i]);
         }
         modes.addView(segs);
+        segsV = segs;
         modes.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         dataBtn = seg(t("Datos"));
-        dataBtn.setOnClickListener(v -> setDrawer(!drawerOpen));
+        dataBtn.setOnClickListener(v -> { if (mode != 0) { setMode(0); setDrawer(true); } else setDrawer(!drawerOpen); });   // en Dividido/3D siguen visibles: pasan a Plano
         LinearLayout dwrap = new LinearLayout(this);
         dwrap.setBackground(Ui.rr(this, Ui.SURFACE2, 24));
         dwrap.setPadding(dp(3), dp(3), dp(3), dp(3));
         dwrap.addView(dataBtn);
         dwrapV = dwrap;
         editBtn = seg(t("Editar"));
-        editBtn.setOnClickListener(v -> toggleEdit());
+        editBtn.setOnClickListener(v -> { if (mode != 0) setMode(0); toggleEdit(); });
         LinearLayout ewrap = new LinearLayout(this);
         ewrap.setBackground(Ui.rr(this, Ui.SURFACE2, 24));
         ewrap.setPadding(dp(3), dp(3), dp(3), dp(3));
@@ -666,6 +842,7 @@ public class MainActivity extends Activity {
         ed = new Editor(edHost);
         zoom.setEditor(ed);
         viewer.addView(zoom, new FrameLayout.LayoutParams(-1, -1));
+        zoom.setOnTouchListener((v, e) -> { if (pistas != null && e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) pistas.cerrar(true); return false; });   // quien ya toca el plano no quiere la pista encima
         status = Ui.text(this, "", 14, Ui.MUTED, false);
         status.setGravity(Gravity.CENTER);
         viewer.addView(status, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
@@ -756,7 +933,7 @@ public class MainActivity extends Activity {
                     .putExtra(Intent.EXTRA_TITLE, title.getText().toString().replaceAll("[^\\p{L}\\p{N}_-]", "_") + "_inspeccion.csv"), SAVECSV);
             return;
         }
-        if (pdf == null) return;
+        if (pdf == null) { Ui.snack(rootFrame, t("No hay plano que guardar"), true); return; }
         final String ext = k == 0 ? "pdf" : k == 1 ? "dxf" : "svg";
         final int n = rail.count();
         if (n < 2) { if (k == 0) save(); else exportSel(ext, String.valueOf(Math.max(0, ed.page)), false); return; }
@@ -898,7 +1075,7 @@ public class MainActivity extends Activity {
                     try (InputStream in = new FileInputStream(f); OutputStream out = getContentResolver().openOutputStream(o)) { copy(in, out); }
                 }
             }
-            runOnUiThread(() -> Ui.snack(rootFrame, t("Exportado"), false));
+            runOnUiThread(() -> { guardado = firma(); Ui.snack(rootFrame, t("Exportado"), false); });
         } catch (Exception e) { final String m = String.valueOf(e.getMessage()); runOnUiThread(() -> Ui.snack(rootFrame, t("No se pudo guardar:") + " " + m, true)); }
     }
 
@@ -914,6 +1091,11 @@ public class MainActivity extends Activity {
         @Override public void changed() { rerender(); buildEditBar(); if (rail != null && rail.count() > 1) rail.select(ed.page); }
         @Override public void toolbar() { buildEditBar(); }
         @Override public void ask(String title, String init, java.util.function.Consumer<String> ok) { askText(t(title), init, ok); }
+        @Override public void sure(String measured, Runnable ok) {
+            new android.app.AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(t("¿Usar este valor?")).setMessage(t("No coincide con la medida de la geometría") + ": " + measured)
+                    .setNegativeButton(t("Cancelar"), null).setPositiveButton(t("Usar igualmente"), (x, w) -> ok.run()).show();
+        }
     };
 
     private boolean refLine(String l, java.util.ArrayList<float[]> hr, java.util.ArrayList<float[]> vr) {
@@ -934,6 +1116,17 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    /** Native.render junta todas las hojas: AGUJERO y VISTA solo valen los de la primera (las demás usan otras coordenadas). */
+    private static String refsHoja0(String r) {
+        StringBuilder o = new StringBuilder();
+        boolean primera = true;
+        for (String l : r.split("\n")) {
+            if (l.startsWith("PAGINA\t")) primera = l.startsWith("PAGINA\t0\t");
+            if (primera || !(l.startsWith("AGUJERO\t") || l.startsWith("VISTA\t"))) o.append(l).append('\n');
+        }
+        return o.toString();
+    }
+
     /** Repinta el plano con las ediciones actuales (sin regenerar), conservando el zoom. */
     private void rerender() {
         if (pdf == null) { Ui.snack(rootFrame, t("No hay plano que guardar"), true); return; }
@@ -942,7 +1135,7 @@ public class MainActivity extends Activity {
         final int seq = ++renderSeq;
         renderQ.execute(() -> {
             String info0; Bitmap b;
-            synchronized (GEN_LOCK) { info0 = Native.render(f.getPath(), ops); b = render(f); }
+            synchronized (GEN_LOCK) { info0 = refsHoja0(Native.render(f.getPath(), ops)); b = render(f); }
             final boolean ok = !info0.startsWith("ERROR");
             final String info = ok ? info0 : "";   // si falla la edición, el PDF anterior sigue válido: al menos se cambia de hoja
             runOnUiThread(() -> {
@@ -996,8 +1189,14 @@ public class MainActivity extends Activity {
         editBar.addView(row1); editBar.addView(row2); if (ed.tool == Editor.DIM) editBar.addView(row3);
         for (int i = 0; i < ed.pages && ed.pages > 1 && (rail == null || rail.count() < 2); i++) { final int k = i; row1.addView(chip(t("Hoja") + " " + (i + 1), ed.page == i, v -> ed.setPage(k))); }
         String[] tn = {"Mover", "Texto", "Línea auxiliar", "Flecha", "Cota"};
-        for (int i = 0; i < tn.length; i++) { final int k = i; row1.addView(chip(t(tn[i]), ed.tool == i, v -> ed.setTool(k))); }
+        for (int i = 0; i < tn.length; i++) {
+            final int k = i;
+            TextView ch = chip(t(tn[i]), ed.tool == i, v -> ed.setTool(k));
+            if (i == 0) hintMover = ch; else if (i == tn.length - 1) hintCota = ch;
+            row1.addView(ch);
+        }
         TextView u = chip("↶", false, v -> ed.undo()), r = chip("↷", false, v -> ed.redo());
+        hintUndo = u;
         u.setAlpha(ed.ops.isEmpty() ? 0.4f : 1f);
         r.setAlpha(ed.redo.isEmpty() ? 0.4f : 1f);
         row1.addView(u); row1.addView(r);
@@ -1041,6 +1240,7 @@ public class MainActivity extends Activity {
         editBtn.setTextColor(ed.on ? 0xFF06201C : Ui.TEXT);
         ed.setTool(Editor.SEL);
         zoom.invalidate();
+        luegoPistas();
     }
 
     private void askText(String title, String init, java.util.function.Consumer<String> ok) {
@@ -1099,7 +1299,7 @@ public class MainActivity extends Activity {
             e.removeAllViews();
             TextView h = Ui.text(this, "⚠", 30, 0xFFE0A94A, false);
             e.addView(h);
-            TextView tt = Ui.text(this, ln.length > 1 ? ln[1].substring(6) : t("Pieza fuera de alcance"), 18, 0xFFE0A94A, true);
+            TextView tt = Ui.text(this, ln[0].equals("DESCARTE 1") ? t("No se pudo abrir el archivo") : ln.length > 1 ? ln[1].substring(6) : t("Pieza fuera de alcance"), 18, 0xFFE0A94A, true);
             tt.setPadding(0, dp(8), 0, 0);
             e.addView(tt);
             for (int i = 2; i < ln.length; i++) {
@@ -1264,10 +1464,10 @@ public class MainActivity extends Activity {
         Uri u = null;
         if (Intent.ACTION_VIEW.equals(in.getAction())) u = in.getData();
         else if (Intent.ACTION_SEND.equals(in.getAction())) u = in.getParcelableExtra(Intent.EXTRA_STREAM);
-        if (u != null) load(u);
+        if (u != null) { final Uri f = u; if (work != null && work.getVisibility() == View.VISIBLE) salir(() -> load(f)); else load(f); }
     }
 
-    @Override protected void onNewIntent(Intent in) { super.onNewIntent(in); handleIntent(in); }
+    @Override protected void onNewIntent(Intent in) { super.onNewIntent(in); if (tutorial != null && conArchivo(in)) tutorial.close(null); handleIntent(in); }
 
     private static String sha256(File f) throws Exception {
         java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
@@ -1360,11 +1560,13 @@ public class MainActivity extends Activity {
         Uri u = d.getData();
         if ((rq == SAVE || rq == SAVECSV || rq == EXPORT || rq == EXPORTDIR) && step != null && !update.isEnabled()) Ui.snack(rootFrame, t("Generando plano…"), false);   // S2: el guardado espera a que termine la generación en curso
         if (rq == SAVE) {
+            final String f0 = firma();
             final File src = pdf;   // S2: la copia espera a que termine cualquier generación que reescriba plano.pdf
             new Thread(() -> { synchronized (GEN_LOCK) {
                 String er = null;
-                try (InputStream in = new FileInputStream(src); OutputStream out = getContentResolver().openOutputStream(u)) { copy(in, out); } catch (Exception e) { er = e.getMessage(); }
+                try (InputStream in = new FileInputStream(src); OutputStream out = getContentResolver().openOutputStream(u)) { copy(in, out); } catch (Exception e) { er = e.getMessage() != null ? e.getMessage() : e.toString(); }   // mensaje nulo = «sin error»: un guardado fallido pasaría por bueno
                 final String fe = er;
+                if (fe == null) runOnUiThread(() -> guardado = f0);
                 runOnUiThread(() -> Ui.snack(rootFrame, fe == null ? t("PDF guardado") : t("No se pudo guardar:") + " " + fe, fe != null));
             } }).start();
             return;
@@ -1377,19 +1579,20 @@ public class MainActivity extends Activity {
         if (rq == SAVECSV) {
             new Thread(() -> { synchronized (GEN_LOCK) {
                 String er = null;
-                try (InputStream in = new FileInputStream(new File(getCacheDir(), "plano.pdf.csv")); OutputStream out = getContentResolver().openOutputStream(u)) { copy(in, out); } catch (Exception e) { er = e.getMessage(); }
+                try (InputStream in = new FileInputStream(new File(getCacheDir(), "plano.pdf.csv")); OutputStream out = getContentResolver().openOutputStream(u)) { copy(in, out); } catch (Exception e) { er = e.getMessage() != null ? e.getMessage() : e.toString(); }   // mensaje nulo = «sin error»: un guardado fallido pasaría por bueno
                 final String fe = er;
                 runOnUiThread(() -> Ui.snack(rootFrame, fe == null ? t("Exportado") : t("No se pudo guardar:") + " " + fe, fe != null));
             } }).start();
             return;
         }
         if (rq == SAVEPROJ) {
-            final org.json.JSONObject pj; final File stepF = step;
+            final org.json.JSONObject pj; final File stepF = step; final String f0 = firma();
             try { pj = projectJson(); } catch (Exception e) { Ui.snack(rootFrame, t("No se pudo guardar:") + " " + e.getMessage(), true); return; }
             new Thread(() -> { synchronized (GEN_LOCK) {
                 String er = null;
                 try (OutputStream out = getContentResolver().openOutputStream(u)) { writeProject(out, pj, stepF); } catch (Exception e) { er = String.valueOf(e.getMessage()); }
                 final String fe = er;
+                if (fe == null) runOnUiThread(() -> guardado = f0);
                 runOnUiThread(() -> Ui.snack(rootFrame, fe == null ? t("Proyecto guardado") : t("No se pudo guardar:") + " " + fe, fe != null));
             } }).start();
             return;
@@ -1411,7 +1614,7 @@ public class MainActivity extends Activity {
             try (InputStream in = getContentResolver().openInputStream(u); OutputStream out = new FileOutputStream(tmp)) {
                 if (in == null) throw new IOException("sin datos");
                 copy(in, out);
-            } catch (Exception e) { err = e.getMessage(); tmp.delete(); }
+            } catch (Exception e) { err = e.getMessage() != null ? e.getMessage() : e.toString(); tmp.delete(); }
             final String fe = err;
             final Runnable ap = err == null && nm.toLowerCase().endsWith(".diedro") ? readProject(tmp) : null;
             runOnUiThread(() -> {
@@ -1431,10 +1634,13 @@ public class MainActivity extends Activity {
     private void sweepSteps() { File[] fs = getCacheDir().listFiles(); if (fs == null) return; for (File f : fs) if (f.getName().matches("in\\d+\\.step") && !f.equals(step) && !stepsInUse.contains(f)) f.delete(); }
 
     private void openLocal(File tmp, String name, Runnable applyProject) {
+        resenaContado = false; resenaEjemplo = ejemploNuevo; ejemploNuevo = false;
         if (name.toLowerCase().endsWith(".diedro")) {   // un proyecto se valida antes de tocar el modelo actual
             tmp.delete();
             if (applyProject == null) { Ui.snack(rootFrame, t("Proyecto Diedro no válido"), true); return; }
             applyProject.run();
+            guardado = firma();
+            discardBox.setVisibility(View.GONE); results.removeAllViews();
             headTitle.setText(stepName);
             pdf = null; zoom.setBitmap(null);
             Ui.swap(work, home, true);
@@ -1444,7 +1650,7 @@ public class MainActivity extends Activity {
         }
         File dst = nextStepFile();
         if (!tmp.renameTo(dst)) { tmp.delete(); Ui.snack(rootFrame, t("No hay espacio suficiente en el dispositivo."), true); return; }
-        dropOldStep(dst); step = dst;   // solo si la copia terminó bien
+        dropOldStep(dst); step = dst; sec = null;   // solo si la copia terminó bien (sec: la sección era de la pieza anterior)
         tols.clear();
         ed.reset();
         stepName = name;
@@ -1452,6 +1658,8 @@ public class MainActivity extends Activity {
         title.setText(base);
         partNo.setText(""); material.setText(""); tol.setText("");
         headTitle.setText(name);
+        guardado = firma();
+        discardBox.setVisibility(View.GONE); results.removeAllViews();
         pdf = null;
         zoom.setBitmap(null);
         Ui.swap(work, home, true);
@@ -1477,7 +1685,9 @@ public class MainActivity extends Activity {
         final String opsNow = String.join("\n", ed.ops);   // copia en el hilo de la UI: el editor puede cambiar mientras el motor trabaja
         final String t = title.getText().toString(), p = partNo.getText().toString(), m = material.getText().toString(), g = tol.getText().toString();
         final Loader[] ld = {null};
-        final Runnable showLd = () -> { ld[0] = new Loader(this, t("Generando plano…"), t("Las piezas complejas pueden tardar unos minutos.")); ld[0].show(rootFrame); };
+        final boolean first = !stp.equals(okStep);
+        busy = true; cancelable = first;
+        final Runnable showLd = () -> { ld[0] = new Loader(this, t("Generando plano…"), t("Las piezas complejas pueden tardar unos minutos.")); if (first) ld[0].cancelable(this::cancelar); ld[0].show(rootFrame); };
         rootFrame.postDelayed(showLd, 1500);
         final int my = ++genId;
         new Thread(() -> { synchronized (GEN_LOCK) {
@@ -1488,30 +1698,65 @@ public class MainActivity extends Activity {
             Native.setDfm(I18n.dfm());
             lastGenImp = I18n.imperial();
             String r0 = Native.generate(stp.getPath(), out.getPath(), t, p, m, g, tolsText, I18n.lang(), I18n.imperial(), I18n.sheet(), I18n.explode(), I18n.inspect());
-            String inf = r0.startsWith("ERROR") || !out.exists() ? "" : Native.render(out.getPath(), opsNow);
+            String inf = r0.startsWith("ERROR") || !out.exists() ? "" : refsHoja0(Native.render(out.getPath(), opsNow));
             if (inf.startsWith("ERROR")) inf = "";
-            final String info = inf, r = inf.isEmpty() ? r0 : r0.replaceAll("(?m)^(AGUJERO|VISTA)\t.*\n?", "") + "\n" + inf;
+            final String info = inf, r = inf.isEmpty() ? r0 : r0.replaceAll("(?m)^(AGUJERO|VISTA|PIEZA)\t.*\n?", "") + "\n" + inf;
             Bitmap bmp = out.exists() ? render(out) : null;
             stepsInUse.remove(stp); sweepSteps();
             runOnUiThread(() -> {
                 rootFrame.removeCallbacks(showLd); if (ld[0] != null) ld[0].hide(rootFrame);
                 if (my != genId) return;   // llegó otra carga/regeneración: este resultado ya no vale
+                busy = false; okStep = stp;
                 update.setEnabled(true);
                 status.setText("");
                 showResult(r);
+                if (ed.on && (r0.startsWith("DESCARTE") || bmp == null)) toggleEdit();   // sin plano no hay barra de edición
+                ewrapV.setAlpha(bmp == null || r0.startsWith("DESCARTE") ? 0.4f : 1f);
                 if (r0.startsWith("DESCARTE")) {
-                    pdf = null; rail.setVisibility(View.GONE); zoom.setBitmap(null); zoom.setAlpha(1f); if (mode != 0) setMode(0);
+                    saveBtn.setAlpha(0.4f); pdf = null; rail.setVisibility(View.GONE); zoom.setBitmap(null); zoom.setAlpha(1f); if (mode != 0) setMode(0);
                     if (android.os.Build.VERSION.SDK_INT >= 30) rootFrame.performHapticFeedback(android.view.HapticFeedbackConstants.REJECT);
                     return;
                 }
                 if (bmp == null) { pdf = null; zoom.setBitmap(null); }   // M8: error → ningún plano viejo queda exportable
                 if (out.exists()) showRail(r0, out);
                 if (!info.isEmpty()) ed.info(info);
-                if (bmp != null) { pdf = out; zoom.setBitmap(bmp); applyMarks(bmp); applyHoles(bmp); buildEditBar(); zoom.setAlpha(0f); zoom.animate().alpha(1f).setDuration(450).start(); }
+                saveBtn.setAlpha(bmp == null ? 0.4f : 1f);
+                if (bmp != null) { pdf = out; zoom.setBitmap(bmp); applyMarks(bmp); applyHoles(bmp); buildEditBar(); zoom.setAlpha(0f); zoom.animate().alpha(1f).setDuration(450).start(); luegoPistas(); resena(); }
             });
         } }).start();
     }
     private int genId;
+
+    // Reseña en Google Play: tras 5 planos de archivos propios, ≥ 7 días de uso y como mucho cada 120 días.
+    // Pregunta con un diálogo y, si se acepta, abre la ficha con un Intent: sin permiso de Internet ni bibliotecas de Google (GPL).
+    private boolean ejemploNuevo, resenaEjemplo, resenaContado, resenaPendiente;
+    private void resena() {
+        if (resenaEjemplo || resenaContado) return;
+        resenaContado = true;
+        final long now = System.currentTimeMillis();
+        final android.content.SharedPreferences p = prefs();
+        final int n = p.getInt("res_n", 0) + 1;
+        final long first = p.getLong("res_first", now), last = p.getLong("res_last", 0);
+        p.edit().putInt("res_n", n).putLong("res_first", first).apply();
+        if (resenaPendiente || n < 5 || now - first < 7L * 86400000 || (last != 0 && now - last < 120L * 86400000)) return;
+        resenaPendiente = true;
+        final int my = genId;
+        rootFrame.postDelayed(() -> {
+            resenaPendiente = false;
+            if (isFinishing() || isDestroyed() || my != genId || pdf == null || tutorial != null || busy) return;   // el plano sigue en pantalla y sin error
+            prefs().edit().putLong("res_last", System.currentTimeMillis()).apply();   // se anota antes de preguntar, también si dice «Ahora no»
+            new android.app.AlertDialog.Builder(MainActivity.this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(t("Valora Diedro en Google Play"))
+                    .setMessage(t("Si te ha resultado útil, una valoración en Google Play ayuda a que más gente lo encuentre. Se abrirá la ficha de Diedro en Play."))
+                    .setNegativeButton(t("Ahora no"), null)
+                    .setPositiveButton(t("Valorar"), (x, w) -> {
+                        try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=" + getPackageName()))); }
+                        catch (Exception e) {
+                            try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://play.google.com/store/apps/details?id=" + getPackageName()))); } catch (Exception ignored) {}
+                        }
+                    }).show();
+        }, 20000);
+    }
     private static final Object GEN_LOCK = new Object();
 
     private Bitmap render(File f) {
@@ -1527,8 +1772,32 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (work.getVisibility() == View.VISIBLE) Ui.swap(home, work, false);
+        if (tutorial != null) tutorial.close(null);
+        else if (pistas != null && pistas.visibles()) pistas.cerrar(true);
+        else if (busy) { if (cancelable) cancelar(); }   // B1: con el motor trabajando, Atrás cancela (o espera); nunca deja la carga encima de la portada
+        else if (work.getVisibility() == View.VISIBLE) salir(() -> Ui.swap(home, work, false));
         else super.onBackPressed();
+    }
+
+    private boolean busy, cancelable;
+    private File okStep;
+    private String guardado = "";
+    private String firma() { return title.getText() + "\n" + partNo.getText() + "\n" + material.getText() + "\n" + tol.getText() + "\n" + tolsText() + "\n" + String.join("\n", ed.ops); }
+
+    /** G1: antes de dejar el plano, avisa si hay cambios que no se han guardado. */
+    private void salir(Runnable ir) {
+        if (step == null || firma().equals(guardado)) { ir.run(); return; }
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(t("¿Salir sin guardar?")).setMessage(t("Los cambios hechos en el plano se perderán."))
+                .setPositiveButton(t("Seguir editando"), null)
+                .setNeutralButton(t("Guardar proyecto"), (d, w) -> saveProject())
+                .setNegativeButton(t("Salir sin guardar"), (d, w) -> { guardado = firma(); ir.run(); }).show();
+    }
+
+    /** B1: el motor nativo no se puede interrumpir; se cierra el proceso (libera CPU y memoria) y se vuelve a la portada. */
+    private void cancelar() {
+        startActivity(Intent.makeRestartActivityTask(new android.content.ComponentName(this, MainActivity.class)));
+        Runtime.getRuntime().exit(0);
     }
 
     /** Traduce el error del motor; si lleva un número, lo sustituye por {0}. */

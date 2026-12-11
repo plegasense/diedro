@@ -91,30 +91,6 @@ DATUM_API void datum_pmi_ref(const DatumScene* s, int i, int k, int* out3);  // 
 DATUM_API long long datum_pmi_segment_count(const DatumScene* s, int i);
 DATUM_API const float* datum_pmi_segments(const DatumScene* s, int i);
 
-// Mallas Draco (glTF KHR_draco_mesh_compression). Devuelve null si no se puede descomprimir
-// (datum_draco_error da el motivo).
-typedef struct DatumDraco DatumDraco;
-DATUM_API DatumDraco* datum_draco_decode(const unsigned char* data, unsigned long size);
-DATUM_API const char* datum_draco_error(void);
-DATUM_API int datum_draco_points(const DatumDraco* d);
-DATUM_API int datum_draco_faces(const DatumDraco* d);
-/* 3 índices por cara (puntos de Draco). */
-DATUM_API void datum_draco_indices(const DatumDraco* d, unsigned int* out);
-DATUM_API int datum_draco_attr_components(const DatumDraco* d, int unique_id);
-/* Valores del atributo por punto como float (puntos × componentes); devuelve las componentes o 0. */
-DATUM_API int datum_draco_attr(const DatumDraco* d, int unique_id, float* out);
-DATUM_API void datum_draco_free(DatumDraco* d);
-
-// Lectura de LAZ (LAS comprimido) con LASzip (Apache-2.0). Devuelve null si falla (datum_laz_error
-// da el motivo). Cada registro sale en formato LAS sin comprimir, con la longitud de la cabecera.
-typedef struct DatumLaz DatumLaz;
-DATUM_API DatumLaz* datum_laz_open(const char* path);
-DATUM_API const char* datum_laz_error(void);
-DATUM_API long long datum_laz_count(const DatumLaz* h);
-/* Lee hasta n registros en out (n × longitud de registro); devuelve los leídos. */
-DATUM_API int datum_laz_read(DatumLaz* h, unsigned char* out, int n);
-DATUM_API void datum_laz_free(DatumLaz* h);
-
 #ifdef __cplusplus
 }
 #endif

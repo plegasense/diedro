@@ -12,6 +12,7 @@ final class Editor implements ZoomView.EditHandler {
         void changed();                                   // se modificaron las operaciones: hay que volver a pintar
         void toolbar();                                   // cambió selección o herramienta
         void ask(String title, String init, java.util.function.Consumer<String> ok);
+        void sure(String measured, Runnable ok);          // la cifra escrita no es la medida: confirmar
     }
 
     static final int SEL = 0, TEXT = 1, LINE = 2, ARROW = 3, DIM = 4;
@@ -228,7 +229,7 @@ final class Editor implements ZoomView.EditHandler {
             final float off = (-(uy / L) * (x - ax0) + (ux / L) * (y - ay0)), k = scale * kOf(hitGroup((ax0 + bx0) / 2, (ay0 + by0) / 2));
             String v = String.format(Locale.ROOT, "%.2f", L / k).replaceAll("\\.?0+$", "");
             final float a1 = ax0, b1 = ay0, a2 = bx0, b2 = by0;
-            host.ask("Valor de la cota", comma ? v.replace('.', ',') : v, s2 -> add("AD\t" + page + "\t" + f(a1) + "\t" + f(b1) + "\t" + f(a2) + "\t" + f(b2) + "\t" + f(off) + "\t" + clean(s2)));
+            askDim(comma ? v.replace('.', ',') : v, s2 -> add("AD\t" + page + "\t" + f(a1) + "\t" + f(b1) + "\t" + f(a2) + "\t" + f(b2) + "\t" + f(off) + "\t" + s2));
             return;
         }
         float len = (float) Math.hypot(x2 - x1, y2 - y1);
@@ -303,7 +304,11 @@ final class Editor implements ZoomView.EditHandler {
                 double d1x = a[4] - a[2], d1y = a[5] - a[3], d2x = b[4] - b[2], d2y = b[5] - b[3], l1 = Math.hypot(d1x, d1y), l2 = Math.hypot(d2x, d2y);
                 double cr = (d1x * d2y - d1y * d2x) / (l1 * l2);
                 if (Math.abs(cr) < 0.01) {   // paralelas
-                    double t = ((x - a[2]) * d1x + (y - a[3]) * d1y) / (l1 * l1);
+                    // el pie queda sobre el tramo común de las dos aristas (así hay líneas de referencia); el 2.º punto siempre en perpendicular
+                    double s0 = ((b[2] - a[2]) * d1x + (b[3] - a[3]) * d1y) / (l1 * l1), s1 = ((b[4] - a[2]) * d1x + (b[5] - a[3]) * d1y) / (l1 * l1);
+                    double lo = Math.max(0, Math.min(s0, s1)), hi = Math.min(1, Math.max(s0, s1));
+                    if (lo > hi) { lo = 0; hi = 1; }
+                    double t = Math.max(lo, Math.min(hi, ((x - a[2]) * d1x + (y - a[3]) * d1y) / (l1 * l1)));
                     double q1x = a[2] + t * d1x, q1y = a[3] + t * d1y, u = ((q1x - b[2]) * d2x + (q1y - b[3]) * d2y) / (l2 * l2);
                     p1 = new double[]{q1x, q1y}; p2 = new double[]{b[2] + u * d2x, b[3] + u * d2y};
                     linear(p1, p2, x, y, g); return;
@@ -354,7 +359,18 @@ final class Editor implements ZoomView.EditHandler {
     private void finish(final String op, String init) {
         picks.clear(); hint = "Toca una arista, círculo, arco o punto para acotar";
         host.toolbar();
-        host.ask("Valor de la cota", init, s2 -> { if (!clean(s2).isEmpty()) add(op + clean(s2)); });
+        askDim(init, s2 -> add(op + s2));
+    }
+
+    /** Pide el valor de una cota; si no contiene la cifra medida (se admiten prefijos y tolerancias) avisa antes: nada de cotas falsas sin querer. */
+    private void askDim(String init, java.util.function.Consumer<String> ok) {
+        host.ask("Valor de la cota", init, s2 -> {
+            final String v = clean(s2);
+            if (v.isEmpty()) return;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d*\\.?\\d+").matcher(init.replace(',', '.'));
+            if (!m.find() || java.util.regex.Pattern.compile("(?<![\\d.])" + java.util.regex.Pattern.quote(m.group()) + "(?!\\.?\\d)").matcher(v.replace(',', '.')).find()) ok.accept(v);
+            else host.sure(init, () -> ok.accept(v));
+        });
     }
 
     @Override public void cancel() { dragging = false; }

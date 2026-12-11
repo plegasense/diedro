@@ -9,7 +9,6 @@ import '../model/material.dart';
 import '../model/mesh_info.dart';
 import '../model/rig.dart';
 import 'mesh_data.dart';
-import 'draco_glue.dart';
 import 'meshopt.dart';
 import 'obj_loader.dart' show SiblingFiles;
 import 'rich_mesh.dart';
@@ -562,16 +561,11 @@ SceneData _parseGltf(String path, List<String> extraDirs) {
       }
       // Draco: los datos del primitivo vienen de un bloque comprimido
       final dr = ((prim['extensions'] as Map?)?['KHR_draco_mesh_compression'] as Map?)?.cast<String, dynamic>();
-      DracoPrim? draco;
-      if (dr != null) {
-        draco = decodeDraco(acc.viewBytes(dr['bufferView'] as int), {
-          for (final e in (dr['attributes'] as Map).entries) e.key as String: e.value as int,
-        });
-      }
+      if (dr != null) throw const FormatException('glTF con compresión Draco no soportado.');
       Float32List? fl(String name, {bool forceNorm = false}) {
         final a = attrs[name];
         if (a == null) return null;
-        final d = draco?.attrs[name];
+        final Float32List? d = null;
         if (d != null) {
           final ct = acc.ctype(a as int);
           if ((acc.accessors[a]['normalized'] == true || forceNorm) && ct != 5126) {
@@ -604,9 +598,7 @@ SceneData _parseGltf(String path, List<String> extraDirs) {
         }
       }
       Uint32List idx;
-      if (draco != null) {
-        idx = draco.indices;
-      } else if (prim['indices'] != null) {
+      if (prim['indices'] != null) {
         idx = acc.ints(prim['indices'] as int);
       } else {
         idx = Uint32List.fromList(List<int>.generate(vcount, (i) => i));
@@ -729,9 +721,7 @@ SceneData _parseGltf(String path, List<String> extraDirs) {
             ..baseNor = nor
             ..baseWeights = weights ?? ((gmeshes[mi]['weights'] as List?)?.map((e) => (e as num).toDouble()).toList() ?? const []);
           if (skinIdx >= 0 && attrs['JOINTS_0'] != null && attrs['WEIGHTS_0'] != null) {
-            final j = draco != null && draco.attrs['JOINTS_0'] != null
-                ? Uint32List.fromList([for (final x in draco.attrs['JOINTS_0']!) x.round()])
-                : acc.ints(attrs['JOINTS_0'] as int);
+            final j = acc.ints(attrs['JOINTS_0'] as int);
             rp
               ..skin = skinIdx
               ..joints = Uint16List.fromList(j)

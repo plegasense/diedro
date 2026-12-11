@@ -4,6 +4,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <array>
 #include <vector>
 #include "drawing.hpp"
 
@@ -26,7 +27,7 @@ struct HoleSite { double x = 0, y = 0; std::vector<HoleStage> st; };  // x,y: po
 struct RadHole { double z = 0, ang = 0, r = 0, depth = 0; bool through = false; };
 // Plano paralelo al eje (plano de llave) o chavetero/ranura (slot=true: dos paredes y suelo). h: distancia del suelo al eje; w: ancho.
 struct HexSocket { double af = 0, z0 = 0, z1 = 0; };   // hueco hexagonal coaxial: llave af (entre caras), z0..z1
-struct Cut { bool slot = false; double ang = 0, h = 0, w = 0, z0 = 0, z1 = 0, rin = 0; };  // rin>0: chavetero del agujero (radio del agujero); h = distancia del eje al fondo
+struct Cut { bool slot = false; double ang = 0, h = 0, w = 0, z0 = 0, z1 = 0, rin = 0; bool round0 = false, round1 = false; bool thru = false; };  // round0/1: extremo semicircular en z0/z1 (chavetero DIN 6885 forma A; z0..z1 es la longitud total); rin>0: chavetero del agujero (radio del agujero); h = distancia del eje al fondo (negativa si el fondo pasa del eje); thru: ranura pasante de lado a lado, sin fondo
 
 // Cota con tolerancia declarada en el PMI del STEP (desviaciones en mm; lower normalmente negativo)
 struct GdtTol { int type = 0; double value = 0; std::string datums; bool hasPt = false, hasDir = false; double pt[3] = {0, 0, 0}, dir[3] = {0, 0, 0}; };  // pt/dir: cara referida en coordenadas globales del STEP   // tolerancia geométrica declarada en el STEP
@@ -35,6 +36,7 @@ struct PmiDim { bool diameter = false, radius = false; double value = 0, upper =
 struct Profile {
     std::vector<RadHole> rholes;
     std::vector<Cut> cuts;
+    std::vector<std::array<double, 4>> notches;  // almenas (tuerca almenada): {número, ancho, profundidad desde la cara superior, z de la cara superior}
     std::vector<std::string> extraNotes;         // notas ya redactadas (p. ej. datos de la rueda dentada), se añaden a las notas del plano
     std::vector<HexSocket> hexes;
     std::vector<HoleSite> sites;

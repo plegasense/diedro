@@ -4,11 +4,15 @@
 // Copyright (C) Plegasense
 #include <sys/stat.h>
 #include "classify.hpp"
+#include "i18n.hpp"
 #include "prism.hpp"
 #include "cx.hpp"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBndLib.hxx>
+#include <TopoDS_Wire.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <BRepTools.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -112,9 +116,10 @@ static int independentParts(const TopoDS_Shape& shape) {
     return k;
 }
 
+static double rmaxFull(const std::vector<F>& fs) { double r = 0; for (auto& f : fs) if (f.k == CYL && f.sweep >= 330) r = std::max(r, f.r); return r; }   // radio mayor entre cilindros completos (un clip o sector de 30° no es el diámetro de la pieza)
 static double rmaxOf(const std::vector<F>& fs) { double r = 0; for (auto& f : fs) if (f.k == CYL) r = std::max(r, f.r); return r; }
 // coordenadas absurdas (puntos con exponente >= 9): OCCT no construye el sólido y el aviso «sin sólidos» engaña
-static bool hugeCoords(const std::string& path) {
+bool hugeCoords(const std::string& path) {   // coordenadas ≥1e9 mm: OCCT se cae al transferirlas
     std::ifstream f(path); std::string l;
     while (std::getline(f, l)) {
         if (l.find("CARTESIAN_POINT") == std::string::npos) continue;
@@ -130,6 +135,7 @@ static Classification classifyStepRaw(const std::string& path) {
     Classification C;
     const auto T0 = std::chrono::steady_clock::now();
     auto TS = [&](const char* w) { if (std::getenv("DIEDRO_DBG")) std::fprintf(stderr, "CLS %s %.1fs\n", w, std::chrono::duration<double>(std::chrono::steady_clock::now() - T0).count()); };
+    if (hugeCoords(path)) { C.error = "El STEP no contiene ningún sólido."; C.group = 15; C.discard = 2; C.reason = "coord > 1e9 mm"; return C; }
     STEPControl_Reader rd;
     if (rd.ReadFile(path.c_str()) != IFSelect_RetDone) { C.error = "No se pudo leer el archivo STEP."; C.group = 15; C.discard = 1; return C; }
     TS("read");
@@ -253,6 +259,15 @@ static Classification classifyStepRaw(const std::string& path) {
             for (auto& q : vt) { const double a1 = gp_Vec(q.XYZ()).Dot(gp_Vec(uu)), b1 = gp_Vec(q.XYZ()).Dot(gp_Vec(vv)); ulo = std::min(ulo, a1); uhi = std::max(uhi, a1); vlo = std::min(vlo, b1); vhi = std::max(vhi, b1); }
             std::sort(rad.begin(), rad.end());
             ci.w = uhi - ulo; ci.h = vhi - vlo;
+            {   // la sección es el rectángulo de MENOR área entre las orientaciones de los planos laterales (si el plano mayor es una alma diagonal, la caja girada 45° daría una sección falsa)
+                double bestA = ci.w * ci.h;
+                for (auto& f : fs) if (f.k == PLANE && ang(f.n, dd) > 89.5) {
+                    gp_Dir u2 = gp_Dir(gp_Vec(dd).Crossed(gp_Vec(f.n).Crossed(gp_Vec(dd)))), v2 = gp_Dir(gp_Vec(dd).Crossed(gp_Vec(u2)));
+                    double l1 = 1e300, h1 = -1e300, l2 = 1e300, h2 = -1e300;
+                    for (auto& q : vt) { const double a1 = gp_Vec(q.XYZ()).Dot(gp_Vec(u2)), b1 = gp_Vec(q.XYZ()).Dot(gp_Vec(v2)); l1 = std::min(l1, a1); h1 = std::max(h1, a1); l2 = std::min(l2, b1); h2 = std::max(h2, b1); }
+                    if ((h1 - l1) * (h2 - l2) < bestA - 1e-6) { bestA = (h1 - l1) * (h2 - l2); ci.w = h1 - l1; ci.h = h2 - l2; }
+                }
+            }
             if (ci.round) { ci.w = ci.h = 2 * rad.back(); ci.dOut = 2 * rad.back(); ci.dIn = rad.size() >= 2 ? 2 * rad.front() : 0; }
             std::vector<const F*> ends; for (auto& f : fs) if (f.k == PLANE && ang(f.n, dd) <= 89.5) ends.push_back(&f);
             if (ends.size() == 2) {
@@ -302,7 +317,7 @@ static Classification classifyStepRaw(const std::string& path) {
                 ci.t2 = std::max(tg[0], tg[1]);
             }
             if (ci.round) ci.kind = rad.size() >= 2 ? 7 : 0;
-            else if (ci.wires >= 2) ci.kind = 2;
+            else if (ci.wires >= 2) ci.kind = latPl <= 8 ? 2 : 0;   // tubo simple = 4 caras exteriores + 4 interiores; un perfil de ranuras (V-slot) no es «tubular hueco» ni tiene un espesor único
             else if (latPl == 4) ci.kind = 1;
             else if (latPl == 6) ci.kind = 3;
             else if (latPl == 12) ci.kind = 4;
@@ -366,6 +381,16 @@ static Classification classifyStepRaw(const std::string& path) {
                 double lo = 1e18, hi = -1e18; int nSpl = 0;
                 for (auto& f : fs) if (f.k != CYL && f.k != SPH && f.k != TOR && f.k != CONE && f.area >= v[i].first / 1.006 && f.area <= v[j].first * 1.006) { double z = gp_Vec(bo, f.c).Dot(gp_Vec(bd)); lo = std::min(lo, z); hi = std::max(hi, z); if (f.k == SPLINE) nSpl++; }
                 if (nSpl >= 6 && hi - lo > 0.5 * a0 && a0 > 1.8 * b0) { threadRep = true; continue; }
+                {   // dientes/ranuras rectos de una tuerca almenada: caras planas paralelas al eje con pocas direcciones distintas (las de un diente de engranaje giran en cada diente), o tapas/fondos planos perpendiculares al eje
+                    std::vector<gp_Dir> ax; int np = 0; bool par = true, perp = true;
+                    for (auto& f : fs) if (f.k == PLANE && f.area >= v[i].first / 1.006 && f.area <= v[j].first * 1.006) {
+                        np++; const double c = std::fabs(gp_Vec(f.n).Dot(gp_Vec(bd)));
+                        par &= c < 1e-3; perp &= c > 0.999;
+                        bool seen = false; for (auto& d : ax) if (ang(d, f.n) < 1.0) { seen = true; break; }
+                        if (!seen) ax.push_back(f.n);
+                    }
+                    if (np >= 6 && np <= 24 && !discLike && bestRev / A >= 0.1 && (perp || (par && (int)ax.size() * 3 <= np))) continue;
+                }
                 rep = std::max(rep, (int)(j - i + 1));
             }
         }
@@ -408,20 +433,40 @@ static Classification classifyStepRaw(const std::string& path) {
     // G15 descartes (chapa plegada, lata embutida, forma libre): se reconocen y no se dibujan con un motor que no les corresponde
     {
         GProp_GProps gv; BRepGProp::VolumeProperties(shape, gv);
-        const double V = std::fabs(gv.Mass()), t = A > 0 ? 2 * V / A : 0;   // espesor medio de una pieza delgada
+        const double V = std::fabs(gv.Mass()), t0 = A > 0 ? 2 * V / A : 0, t = (Ak[PLANE] >= 0.6 * A && c0 > t0 && c0 < 1.25 * t0 + 0.05) ? c0 : t0;   // espesor medio de una pieza delgada
         auto disc = [&](int code, const std::string& why) { C.group = 15; C.discard = code; C.conf = 0.8; C.reason = why; };
+        if (c0 < 0.05 && Ak[PLANE] >= 0.3 * A) { std::snprintf(b, sizeof b, "espesor de %.4f mm: ¿unidades del STEP distintas de mm (p. ej. µm)?", c0); disc(3, b); return C; }   // una pieza de micras casi siempre es un STEP en otras unidades
         if (t > 0 && t <= 8 && t <= 0.15 * b0 && (fs.size() <= 60 || (fs.size() <= 150 && t <= 0.03 * b0))) {   // chapa: pocas caras (un cubo con muchos detalles no es chapa); muy fina admite taladros y ranuras
-            int bends = 0;
+            int bends = 0; double tb = 0;   // tb: espesor medido entre cilindros concéntricos (2V/A lo subestima en chapas plegadas)
             for (size_t i = 0; i < fs.size() && !bends; i++) if (fs[i].k == CYL && fs[i].sweep < 330)
-                for (size_t j = 0; j < fs.size(); j++) if (j != i && fs[j].k == CYL && fs[j].sweep < 330 && ang(fs[i].n, fs[j].n) < 0.5 && gp_Lin(gp_Ax1(fs[i].o, fs[i].n)).Distance(fs[j].o) < 0.02 * t + 1e-4 && std::fabs(fs[j].r - fs[i].r - t) <= 0.2 * t) { bends++; break; }
+                for (size_t j = 0; j < fs.size(); j++) if (j != i && fs[j].k == CYL && fs[j].sweep < 330 && ang(fs[i].n, fs[j].n) < 0.5 && gp_Lin(gp_Ax1(fs[i].o, fs[i].n)).Distance(fs[j].o) < 0.02 * t + 1e-4 && std::fabs(fs[j].r - fs[i].r - t) <= 0.2 * t) { bends++; tb = fs[j].r - fs[i].r; break; }
             if (bends) { int tors = 0; for (auto& f : fs) if (f.k == TOR) tors++; if (tors >= 2 && turn < 0.7) bends = 0; }   // tubo curvado: paredes concéntricas con codos toroidales (los plegados de chapa son cilíndricos), no es chapa
-            if (bends && turn >= 0.7) { std::snprintf(b, sizeof b, "pieza embutida: pared %.2f mm, Ø%.0f (revolución con acuerdos concéntricos)", t, 2 * rmaxOf(fs)); disc(4, b); return C; }   // lata de fondo abombado
-            if (bends) { std::snprintf(b, sizeof b, "chapa de %.2f mm con plegados concéntricos", t); disc(3, b); return C; }
+            if (bends && turn < 0.7) {   // sección cerrada (tubo/perfil hueco): una cara plana de extremo con anillo interior casi tan grande como el exterior; una chapa no lo tiene
+                for (TopExp_Explorer ex(shape, TopAbs_FACE); ex.More() && bends; ex.Next()) {
+                    TopoDS_Face fc = TopoDS::Face(ex.Current());
+                    if (BRepAdaptor_Surface(fc).GetType() != GeomAbs_Plane) continue;
+                    TopoDS_Wire ow = BRepTools::OuterWire(fc);
+                    Bnd_Box bo; BRepBndLib::Add(ow, bo);
+                    double x0, y0, z0, x1, y1, z1; bo.Get(x0, y0, z0, x1, y1, z1);
+                    const double dO[3] = {x1 - x0, y1 - y0, z1 - z0};
+                    for (TopExp_Explorer ew(fc, TopAbs_WIRE); ew.More(); ew.Next()) {
+                        if (ew.Current().IsSame(ow)) continue;
+                        Bnd_Box bi; BRepBndLib::Add(ew.Current(), bi);
+                        double a0, b0_, c1, a1, b1, c2; bi.Get(a0, b0_, c1, a1, b1, c2);
+                        const double dI[3] = {a1 - a0, b1 - b0_, c2 - c1};
+                        int big = 0; for (int k = 0; k < 3; k++) if (dO[k] > 1e-6 && dI[k] > 0.6 * dO[k]) big++;
+                        if (big >= 2) bends = 0;
+                    }
+                }
+            }
+            if (bends && turn >= 0.7) { std::snprintf(b, sizeof b, "pieza embutida: pared %.2f mm, Ø%.0f (revolución con acuerdos concéntricos)", t, 2 * (rmaxFull(fs) > 0 ? rmaxFull(fs) : rmaxOf(fs))); disc(4, b); return C; }   // lata de fondo abombado
+            if (bends) { std::snprintf(b, sizeof b, "chapa de %.2f mm con plegados concéntricos", tb > 0 ? tb : t); disc(3, b); return C; }
+            if (t < 0.05 && Ak[PLANE] >= 0.3 * A) { std::snprintf(b, sizeof b, "espesor de %.4f mm: ¿unidades del STEP distintas de mm (p. ej. µm)?", t); disc(3, b); return C; }   // un espesor de micras casi siempre es un STEP en otras unidades
             if (t < 0.1 && Ak[PLANE] >= 0.3 * A) { std::snprintf(b, sizeof b, "lámina de %.2f mm", t); disc(3, b); return C; }
         }
         if (turn >= 0.9 && t > 0 && t <= 1.5 && t <= 0.03 * 2 * rmaxOf(fs)) {   // revolución de pared fina con fondo cerrado
             double base = 0; for (auto& f : fs) if (f.k == PLANE && ang(f.n, bd) < 0.01) base = std::max(base, f.area);
-            const double R = rmaxOf(fs);
+            const double R = rmaxFull(fs) > 0 ? rmaxFull(fs) : rmaxOf(fs);
             double lat = 0; for (auto& f : fs) if (f.k == CYL || f.k == CONE) lat += f.area;   // una arandela tiene pared lateral despreciable
             if (base >= 0.6 * 3.14159265 * R * R && lat >= 0.3 * A) { std::snprintf(b, sizeof b, "pieza embutida: pared %.2f mm, Ø%.0f con fondo cerrado", t, 2 * R); disc(4, b); return C; }
         }
@@ -442,7 +487,8 @@ static Classification classifyStepRaw(const std::string& path) {
     if (threadRep && bestRev > 0) { std::snprintf(b, sizeof b, "pieza torneada con rosca modelada (caras helicoidales a lo largo del eje, %.0f%% de forma libre)", oth * 100); done(1, 0.7, b); return C; }
     if (fs.size() <= 12 && oth > 0.6) { std::snprintf(b, sizeof b, "%zu caras, %.0f%% de forma libre (hélice)", fs.size(), oth * 100); done(6, 0.5, b); return C; }
     // perfil: sección constante a lo largo del eje mayor, con pocos cortes
-    if (extrusion && !extOneR) {
+    bool fullOuter = false; for (auto& f : fs) if (f.k == CYL && f.sweep >= 330 && f.r > 0.98 * rmaxCyl) fullOuter = true;
+    if (extrusion && !extOneR && !(extLen / extSec < 0.5 && turn >= 0.6 && hollowT) && !(fullOuter && !extRound && hollowT && turn >= 0.6)) {   // anillo corto con ranuras (tuerca ranurada KM) o tubo redondo con ranuras/chaveteros en el agujero: es de revolución
         // un bloque corto con sección llena es igual de bien una pieza fresada: se dice y se ofrece la alternativa
         const bool amb = extLen / extSec < 3 && !extThin && !extRound;
         std::snprintf(b, sizeof b, "sección constante, largo/sección=%.1f%s%s", extLen / extSec, extRound ? " (tubo redondo)" : "", amb ? "; podría ser fresada (G2)" : "");
@@ -467,6 +513,13 @@ static Classification classifyStepRaw(const std::string& path) {
     done(0, 0, b);
     return C;
 }
+bool turnedFallbackOk(const Drawing& d2, const Profile& p, const std::string& lang) {
+    double rmax = 0, z0 = 1e18, z1 = -1e18;
+    for (auto& g : p.segs) { rmax = std::max(rmax, std::max(g.r0, g.r1)); z0 = std::min(z0, std::min(g.z0, g.z1)); z1 = std::max(z1, std::max(g.z0, g.z1)); }
+    if (rmax > 0 && z1 - z0 < 0.3 * 2 * rmax) return true;   // pieza plana (chapa en C): las vistas torneadas serían discos inventados
+    for (auto& w : d2.warnings) if (w == tr("PIEZA NO PRISMÁTICA: predominan rasgos sin acotar; este plano NO es válido para fabricar.", lang)) return false;
+    return true;
+}
 bool chooseEnginePrism(const std::string& path, const Profile& p) {
     Classification c = classifyStep(path);
     if (c.error.empty() && c.conf >= 0.6) {
@@ -480,7 +533,7 @@ bool chooseEnginePrism(const std::string& path, const Profile& p) {
     if (c.error.empty() && c.group == 2 && p.error.empty()) {   // fresada de baja confianza: si el perfil de revolución no la explica (araña, placa con brazos), es prisma
         double rmax = 0;
         for (auto& g : p.segs) rmax = std::max(rmax, std::max(g.r0, g.r1));
-        if ((p.totArea > 0 && p.unsupArea > 0.25 * p.totArea) || p.rShape > 1.3 * rmax + 0.5) return true;
+        if ((p.totArea > 0 && p.unsupArea > 0.25 * p.totArea) || (p.rShape > 1.3 * rmax + 0.5 && preferPrism(p))) return true;   // preferPrism excluye el prisma regular coaxial (espárrago + cuerpo hexagonal)
     }
     return preferPrism(p);
 }

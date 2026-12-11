@@ -209,6 +209,10 @@ Drawing drawPart(const std::string& path, const Meta& meta, std::string& err) {
     }
     if (!prism && !p.error.empty()) { err = p.error; return d; }
     if (!prism) d = layout(p, meta);
+    if (!prism) {   // torneado inválido (chapa en C): sus vistas serían inventadas (discos); las del prismático son proyecciones reales
+        bool nt = false; for (auto& w : d.warnings) if (w == tr("PIEZA NO TORNEADA: predominan rasgos que no son de revolución; este plano NO es válido para fabricar.", meta.lang)) nt = true;
+        if (nt) { std::string e; Drawing d2 = layoutPrism(path, meta, e); if (e.empty() && turnedFallbackOk(d2, p, meta.lang)) { d = d2; prism = true; } }
+    }
     addIsoStep(d, path); balanceViews(d);
     d.kind = prism ? "prism" : "turn";
     return d;
@@ -355,7 +359,7 @@ std::vector<Drawing> layoutAssembly(const std::string& path, const Meta& meta, c
         std::map<std::string, int> seen;
         std::vector<PartInfo> merged;
         std::vector<int> remap(infos.size());
-        auto base = [](const PartInfo& pi) { char b[96]; std::snprintf(b, sizeof b, "|%.1f|%.1f|%.1f", pi.dim[0], pi.dim[1], pi.dim[2]); return pi.name + "|" + pi.mat + b; };
+        auto base = [](const PartInfo& pi) { char b[96]; std::snprintf(b, sizeof b, "|%.0f|%.0f|%.0f", pi.dim[0], pi.dim[1], pi.dim[2]); return pi.name + "|" + pi.mat + b; };
         std::map<std::string, int> nBase;  // volumen y área solo si otra pieza tiene mismo nombre, material y cajas (integrar es lo caro)
         for (auto& pi : infos) nBase[base(pi)]++;
         for (size_t i = 0; i < infos.size(); i++) {
@@ -657,7 +661,24 @@ std::vector<Drawing> layoutAssembly(const std::string& path, const Meta& meta, c
                 if (ax >= 0) {
                     GProp_GProps gv; BRepGProp::VolumeProperties(pi.shape, gv);
                     const double dd = a[(ax + 1) % 3], L = a[ax];
-                    if (std::fabs(gv.Mass() - M_PI / 4 * dd * dd * L) < 0.02 * gv.Mass()) dimTxt = "Ø" + f1(dd) + "×" + f1(L);
+                    bool outerCyl = false;   // debe existir una cara cilíndrica de Ø = dd paralela al eje (un cuadrado dd×dd con volumen parecido no es un cilindro)
+                    for (TopExp_Explorer ex(pi.shape, TopAbs_FACE); ex.More() && !outerCyl; ex.Next()) {
+                        BRepAdaptor_Surface bs(TopoDS::Face(ex.Current()));
+                        if (bs.GetType() != GeomAbs_Cylinder || std::fabs(2 * bs.Cylinder().Radius() - dd) > 0.01 * dd) continue;
+                        const gp_Dir n = bs.Cylinder().Axis().Direction(); outerCyl = std::fabs(ax == 0 ? n.X() : ax == 1 ? n.Y() : n.Z()) > 0.999;
+                    }
+                    if (!outerCyl) {}
+                    else if (std::fabs(gv.Mass() - M_PI / 4 * dd * dd * L) < 0.02 * gv.Mass()) dimTxt = "Ø" + f1(dd) + "×" + f1(L);
+                    else if (gv.Mass() < M_PI / 4 * dd * dd * L) {   // arandela/casquillo: sin caras planas laterales (todas las planas son perpendiculares al eje) y con cilindros
+                        bool flatOnly = true, cyl = false;
+                        for (TopExp_Explorer ex(pi.shape, TopAbs_FACE); ex.More() && flatOnly; ex.Next()) {
+                            BRepAdaptor_Surface bs(TopoDS::Face(ex.Current()));
+                            if (bs.GetType() == GeomAbs_Cylinder) cyl = true;
+                            else if (bs.GetType() == GeomAbs_Plane) { const gp_Dir n = bs.Plane().Axis().Direction(); flatOnly = std::fabs(ax == 0 ? n.X() : ax == 1 ? n.Y() : n.Z()) > 0.999; }
+                            else flatOnly = false;
+                        }
+                        if (flatOnly && cyl) dimTxt = "Ø" + f1(dd) + "×" + f1(L);
+                    }
                 }
             }
             text(A, xs[4] + 1, y, 2.5, fit(dimTxt, 2.5, kColW[4] - 2));
@@ -667,7 +688,7 @@ std::vector<Drawing> layoutAssembly(const std::string& path, const Meta& meta, c
                     GProp_GProps gs; BRepGProp::SurfaceProperties(pi.shape, gs); const double Ar = gs.Mass(); double planar = 0;
                     for (TopExp_Explorer ex(pi.shape, TopAbs_FACE); ex.More(); ex.Next()) { BRepAdaptor_Surface bs(TopoDS::Face(ex.Current())); if (bs.GetType() == GeomAbs_Plane) { GProp_GProps gf; BRepGProp::SurfaceProperties(ex.Current(), gf); planar += gf.Mass(); } }
                     if (Ar > 1e-6 && planar < 0.05 * Ar) { std::array<std::array<double, 3>, 2> en; const double L = axisLengthSlender(placed(i), dmin, &en);
-                        if (L >= 40) {   // extremos: pieza más cercana a cada punta del eje (pos.); «?» si ninguna llega (decisión propia, ver NORMAS_G14)
+                        if (L >= 40 && L > 1.05 * dmax) {   // recta (L≈largo de la caja) = eje o pasador, no cable; extremos: pieza más cercana a cada punta del eje (pos.); «?» si ninguna llega (decisión propia, ver NORMAS_G14)
                             std::string ex[2];
                             for (int e = 0; e < 2; e++) { double best = std::max(3 * dmin, 3.0); ex[e] = "?"; TopoDS_Vertex v = BRepBuilderAPI_MakeVertex(gp_Pnt(en[e][0], en[e][1], en[e][2]));
                                 for (size_t oi = 0; oi < infos.size(); oi++) { const PartInfo& o = infos[oi]; if (o.pos == pi.pos) continue; { const double mn = std::min({o.dim[0], o.dim[1], o.dim[2]}), mx = std::max({o.dim[0], o.dim[1], o.dim[2]}); if (mn > 0 && mx >= 8 * mn) continue; } BRepExtrema_DistShapeShape dss(v, placed(oi)); if (dss.IsDone() && dss.Value() < best) { best = dss.Value(); ex[e] = std::to_string(o.pos); } } }
@@ -892,8 +913,8 @@ std::vector<Drawing> layoutAssembly(const std::string& path, const Meta& meta, c
                     for (const Line& l : A.lines) if (std::fabs(std::hypot(l.x1 - cx, l.y1 - cy) - rr) < 0.015 * rr && std::fabs(std::hypot(l.x2 - cx, l.y2 - cy) - rr) < 0.015 * rr) n++;
                     return n >= 24;
                 };
-                if (ti == 1 && tr[1].s == tr[0].s && round(0)) continue;
-                if (ti == 2 && (tr[2].s == tr[0].s || tr[2].s == tr[1].s) && round(1)) continue;
+                if (ti == 1 && (tr[1].s == tr[0].s || std::fabs(Hf - Wf) < 0.01 * std::max(Hf, Wf)) && round(0)) continue;
+                if (ti == 2 && (tr[2].s == tr[0].s || tr[2].s == tr[1].s || std::fabs(Hp - Wf) < 0.01 * std::max(Hp, Wf) || std::fabs(Hp - Hf) < 0.01 * std::max(Hp, Hf)) && round(1)) continue;   // el contorno poligonal de una vista redonda da un fondo 0,3 % menor: no es otra medida
                 for (double off : {9.0, -9.0, 15.0, -15.0, 21.0, -21.0}) {
                     const double ref = off > 0 ? t.hi : t.lo, c = ref + off;
                     if (t.hor ? (c < fy0 + 2 || c > fy1 - 2) : (c < fx0 + 2 || c > fx1 - 2)) continue;

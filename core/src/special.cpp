@@ -50,6 +50,7 @@ namespace diedro { static double isoScaleDown(double x) {   // mayor escala norm
     return 0.005; } }
 
 namespace diedro {
+bool hugeCoords(const std::string& path);   // classify.cpp
 namespace {
 bool fail(int l) { if (std::getenv("DIEDRO_DBG")) std::fprintf(stderr, "special.cpp:%d\n", l); return false; }
 const double kPi = 3.14159265358979323846, kThick = 0.5, kThin = 0.25, kTxt = 3.5;
@@ -79,6 +80,7 @@ bool readShape(const std::string& path, TopoDS_Shape& S) {
     static std::mutex kMu; std::lock_guard<std::mutex> lk(kMu);   // S-A: un hilo abandonado y el siguiente no escriben la caché a la vez
     struct stat st; const bool ok = ::stat(path.c_str(), &st) == 0;
     if (ok && !kShape.IsNull() && path == kPath && (long long)st.st_size == kSize && (long long)st.st_mtime == kTime) { S = kShape; return true; }
+    if (hugeCoords(path)) return false;
     STEPControl_Reader rd;
     if (rd.ReadFile(path.c_str()) != IFSelect_RetDone) return false;
     rd.TransferRoots();
@@ -541,6 +543,8 @@ bool springImpl(const std::string& path, const Meta& meta, Drawing& d, int mode)
     const double pitch = df[df.size() / 2];
     if (std::getenv("DIEDRO_DBG")) { std::fprintf(stderr, "pitch=%g dw=%g c0:", pitch, dw); for (double z : c0) std::fprintf(stderr, " %.2f", z); std::fprintf(stderr, "\n"); }
     if (pitch < 0.9 * dw) return fail(__LINE__);
+    bool irregular = false;   // paso no uniforme (espiras de extremo cerradas/apiladas): ni «p» ni el nº de espiras serían datos medidos fiables
+    if (!cone && !hook) { for (double x : df) irregular |= std::fabs(x - pitch) > 0.15 * pitch; }
     // fase (en vueltas) del hilo en z: lineal a trozos entre cortes consecutivos a 0° (vale con paso variable, p. ej. cónico)
     auto turnAt = [&](double z) {
         size_t k = 0;
@@ -597,6 +601,7 @@ bool springImpl(const std::string& path, const Meta& meta, Drawing& d, int mode)
         notes.push_back(lp + " (" + T("medidos") + ")");
     } else
     if (hook) notes.push_back(T("Longitud total (con ganchos)") + " Lt = " + fmt(zhi - zlo) + "; " + T("Longitud del cuerpo") + " Lc = " + fmt(L) + "; " + T("paso") + " p = " + fmt(pitch) + "; " + T("espiras totales") + " ≈ " + fmtN(turnsQ) + " (" + T("medidas") + ")");
+    else if (irregular) notes.push_back(T("Longitud libre") + " L0 = " + fmt(L));
     else notes.push_back(T("Longitud libre") + " L0 = " + fmt(L) + "; " + T("paso") + " p = " + fmt(pitch) + "; " + T("espiras totales") + " ≈ " + fmtN(turnsQ) + " (" + T("medidas") + ")");
     notes.push_back(lh ? T("Hélice izquierda") + " (LH)" : T("Hélice derecha (normal, sin indicación)"));
     std::string line, missing;
@@ -681,12 +686,12 @@ bool springImpl(const std::string& path, const Meta& meta, Drawing& d, int mode)
         };
         for (double z = zs0; z <= ze0 + 1e-9; z += step) {
             const double ph = phiOf(z);
-            if (Rmf(z) * std::sin(ph) < 0) run.push_back({Rmf(z) * std::cos(ph), z}); else flush();
+            if (Rmf(z) * std::sin(ph) > 0) run.push_back({Rmf(z) * std::cos(ph), z}); else flush();
         }
         flush();
         for (double z : c0) if (z > zs0 - 1e-6 && z < ze0 + 1e-6) d.arcs.push_back({Zx(z), Xy(Rmf(z)), s * 0.5 * dw, 0, 180, LineType::Continuous, kThick});
         for (double z : c2) if (z > zs0 - 1e-6 && z < ze0 + 1e-6) d.arcs.push_back({Zx(z), Xy(-Rmf(z)), s * 0.5 * dw, 180, 360, LineType::Continuous, kThick});
-        for (double z : {zs0, ze0}) { const double ph = phiOf(z); if (Rmf(z) * std::sin(ph) < 0) ln(d, Zx(z - dz), Xy(Rmf(z) * std::cos(ph)), Zx(z + dz), Xy(Rmf(z) * std::cos(ph)), kThick); }
+        for (double z : {zs0, ze0}) { const double ph = phiOf(z); if (Rmf(z) * std::sin(ph) > 0) ln(d, Zx(z - dz), Xy(Rmf(z) * std::cos(ph)), Zx(z + dz), Xy(Rmf(z) * std::cos(ph)), kThick); }
     }
     if (hook) hookSilhouette(0);
     ln(d, Zx(zlo) - 4, yc, Zx(zhi) + 4, yc, 0.18, LineType::Center);
@@ -804,7 +809,18 @@ bool layoutCam(const std::string& path, const Meta& meta, Drawing& d) {
             if (c.GetType() != GeomAbs_Circle) { circ = false; break; }
             r = c.Circle().Radius(); cc = c.Circle().Location();
         }
-        if (circ && ne >= 1 && ne <= 2) holes.push_back({gp_Vec(cc.X(), cc.Y(), cc.Z()).Dot(e1), gp_Vec(cc.X(), cc.Y(), cc.Z()).Dot(e2), r}); else nOtherInner++;
+        if (circ && ne >= 1 && ne <= 2) holes.push_back({gp_Vec(cc.X(), cc.Y(), cc.Z()).Dot(e1), gp_Vec(cc.X(), cc.Y(), cc.Z()).Dot(e2), r});
+        else {   // taladro con chavetero: arco de ≥180° + rectas; el arco da Ø y centro, la ranura queda «no acotada»
+            double bestSw = 0; gp_Pnt c2; double r2 = 0;
+            for (TopExp_Explorer ee(w, TopAbs_EDGE); ee.More(); ee.Next()) {
+                BRepAdaptor_Curve c(TopoDS::Edge(ee.Current()));
+                if (c.GetType() != GeomAbs_Circle) continue;
+                const double sw = std::fabs(c.LastParameter() - c.FirstParameter());
+                if (sw > bestSw) { bestSw = sw; c2 = c.Circle().Location(); r2 = c.Circle().Radius(); }
+            }
+            if (bestSw >= kPi - 1e-3) holes.push_back({gp_Vec(c2.X(), c2.Y(), c2.Z()).Dot(e1), gp_Vec(c2.X(), c2.Y(), c2.Z()).Dot(e2), r2});
+            nOtherInner++;
+        }
     }
     // centro de giro: el agujero central (el mayor círculo interior); si no hay, el centro del círculo de base (mínimo radio) no se puede conocer → centro de la caja
     double ox, oy; bool haveBore = false; double boreR = 0;
@@ -968,11 +984,13 @@ bool layoutCam(const std::string& path, const Meta& meta, Drawing& d) {
     radDim(kmax, rmax);
     if (std::abs(kmin - kmax) > 10) radDim(kmin, rmin);
     if (haveBore && rmax > 4 * boreR) {   // F7: taladro pequeño frente al perfil: Ø con línea de cota diametral oblicua y flechas por fuera (ISO 129-1 §5.4/§7.1), junto al taladro y no bajo todo el perfil
-        const double a = 165 * kPi / 180, ux = std::cos(a), uy = std::sin(a), Rp = s * boreR, ext = Rp + 9;
+        int ad = 165;   // dirección libre de las líneas de cota de radio
+        for (int c : {165, 195, 135, 225, 15, 345}) { auto lejos = [&](int k) { const int q = ((c - k) % 180 + 180) % 180; return std::min(q, 180 - q) > 20; }; if (lejos(kmax) && lejos(kmin)) { ad = c; break; } }
+        const double a = ad * kPi / 180, ux = std::cos(a), uy = std::sin(a), Rp = s * boreR, ext = Rp + 9;
         ln(d, Px(0) - ux * ext, Py(0) - uy * ext, Px(0) + ux * ext, Py(0) + uy * ext, kThin);
         arrow(d, Px(0) + ux * Rp, Py(0) + uy * Rp, ux, uy); arrow(d, Px(0) - ux * Rp, Py(0) - uy * Rp, -ux, -uy);
         const std::string bt = "Ø" + fmt(2 * boreR); const double bw = textW(bt, kTxt);
-        const double tx = Px(0) + ux * ext - bw - 1, ty = Py(0) + uy * ext + 1;
+        const double tx = ux < 0 ? Px(0) + ux * ext - bw - 1 : Px(0) + ux * ext + 1, ty = Py(0) + uy * ext + 1;
         text(d, tx, ty, kTxt, bt); used.push_back({tx, tx + bw, ty});
         d.dims.push_back({"hole", 2 * boreR, bt});
     } else if (haveBore) dimH(d, Px(-boreR), Px(boreR), Py(-boreR), Py(-boreR), Py(ylo) - 12, "Ø" + fmt(2 * boreR), "hole", 2 * boreR);
@@ -1083,6 +1101,11 @@ bool layoutCamshaft(const std::string& path, const Meta& meta, Drawing& d) {
         en.rmin = 1e18; en.rmax = 0;
         for (double r : en.R) { en.rmin = std::min(en.rmin, r); en.rmax = std::max(en.rmax, r); }
         if (en.rmax - en.rmin < 0.3 || en.rmin < 0.5) continue;   // redondo (tramo del eje) o sin sentido
+        {   // un contorno con muchos picos (dentado de polea/engranaje) no es un lóbulo de leva: una leva tiene 1-2 salientes
+            const double mid = 0.5 * (en.rmin + en.rmax); int runs = 0;
+            for (int k = 0; k < 360; k++) if (en.R[k] > mid && en.R[(k + 359) % 360] <= mid) runs++;
+            if (runs > 3) continue;
+        }
         ends.push_back(en);
     }
     std::sort(ends.begin(), ends.end(), [](const End& x, const End& y) { return x.t < y.t; });
@@ -1137,7 +1160,12 @@ bool layoutCamshaft(const std::string& path, const Meta& meta, Drawing& d) {
         const bool lob = inLobe(0.5 * (t0 + t1)) || (t1 - t0 < 1e-6 && inLobe(t0));
         const GeomAbs_SurfaceType ty = su.GetType();
         if (ty == GeomAbs_Plane && std::fabs(su.Plane().Axis().Direction().Dot(a)) > 0.9999) continue;
-        if (ty == GeomAbs_Cylinder && coax(su.Cylinder().Axis(), ax)) { if (!lob && t1 - t0 > 1e-3) sg.push_back({t0, su.Cylinder().Radius(), t1, su.Cylinder().Radius()}); continue; }
+        if (ty == GeomAbs_Cylinder && coax(su.Cylinder().Axis(), ax)) {
+            bool bore = false;   // taladro interior (normal hacia el eje): no es un tramo exterior del eje
+            { double u0, u1, v0, v1; BRepTools::UVBounds(f, u0, u1, v0, v1); gp_Pnt P; gp_Vec du, dv; su.D1(0.5 * (u0 + u1), 0.5 * (v0 + v1), P, du, dv);
+              gp_Vec n = du.Crossed(dv); if (f.Orientation() == TopAbs_REVERSED) n.Reverse();
+              gp_Vec rad(su.Cylinder().Location(), P); rad -= gp_Vec(su.Cylinder().Axis().Direction()) * rad.Dot(gp_Vec(su.Cylinder().Axis().Direction())); bore = n.Dot(rad) < 0; }
+            if (!bore && !lob && t1 - t0 > 1e-3) sg.push_back({t0, su.Cylinder().Radius(), t1, su.Cylinder().Radius()}); continue; }
         if (ty == GeomAbs_Cone && std::fabs(su.Cone().Axis().Direction().Dot(a)) > 0.9999) { if (!lob) { nCone++; sg.push_back({t0, rr0, t1, rr1}); } continue; }
         if (!lob) { nOther++; otherF.push_back(f); }
     }
@@ -1235,9 +1263,27 @@ bool layoutCamshaft(const std::string& path, const Meta& meta, Drawing& d) {
     // cotas: longitud total y ancho de la leva 1; Ø de cada tramo del eje
     dimH(d, SX(tmin), SX(tmax), SY(-rmaxAll), SY(-rmaxAll), SY(-rmaxAll) - 14, fmt(L), "length", L);
     dimH(d, SX(lobes[0].t0), SX(lobes[0].t1), SY(rmaxAll), SY(rmaxAll), SY(rmaxAll) + 12, fmt(lobes[0].t1 - lobes[0].t0), "length", lobes[0].t1 - lobes[0].t0);
+    std::stable_sort(secDim.begin(), secDim.end(), [](const Sec& a2, const Sec& b2) { return a2.t1 - a2.t0 < b2.t1 - b2.t0; });   // primero los tramos con menos sitio
+    std::vector<std::pair<double, double>> puestas;   // (x en la hoja, radio) de cada Ø ya rotulado
     for (auto& sc : secDim) {
         const std::string t = "Ø" + fmt(2 * sc.r);
-        dimV(d, SY(-sc.r), SY(sc.r), SX(0.5 * (sc.t0 + sc.t1)), SX(0.5 * (sc.t0 + sc.t1)), SX(0.5 * (sc.t0 + sc.t1)), t, "hole", 2 * sc.r);
+        double x = SX(0.5 * (sc.t0 + sc.t1)); bool libre = false;
+        for (double fr : {0.5, 0.25, 0.75, 0.12, 0.88}) {
+            const double tt = sc.t0 + fr * (sc.t1 - sc.t0), xx = SX(tt);
+            if (fr != 0.5 && std::fabs(rAt(tt) - sc.r) > 1e-3) continue;
+            bool ok = true; for (auto& q : puestas) ok &= std::fabs(q.first - xx) >= kTxt + 1.5;
+            if (ok) { x = xx; libre = true; break; }
+        }
+        bool repetida = false; for (auto& q : puestas) repetida |= std::fabs(q.second - sc.r) < 1e-3 && std::fabs(q.first - x) < kTxt + 1.5;
+        if (!libre && repetida) continue;   // mismo Ø ya rotulado en el mismo sitio (ISO 129-1 §5.1, una cota por elemento)
+        dimV(d, SY(-sc.r), SY(sc.r), x, x, x, t, "hole", 2 * sc.r);
+        double env = 0; for (double dx : {-2.5, 0.0, 2.5}) env = std::max(env, rAt(tmin + (x + dx - sx0) / s));
+        if (2 * s * sc.r < textW(t, kTxt) + 8 && s * env > s * sc.r + 6) {   // taladro interior: el rótulo sale por encima del contorno del eje, sobre la línea de cota prolongada
+            const double yt = SY(env) + 2;
+            ln(d, x, SY(sc.r) + 6, x, yt + textW(t, kTxt));
+            d.texts.back().y = yt;
+        }
+        puestas.push_back({x, sc.r});
     }
     d.tag(p0, 0);
     // vista desde el extremo derecho: leva 1 con la nariz arriba, narices de todas las levas
@@ -1258,14 +1304,40 @@ bool layoutCamshaft(const std::string& path, const Meta& meta, Drawing& d) {
             i2++;
             const double an = 90 * kPi / 180 + lb.phi * kPi / 180, c = std::cos(an), sn = std::sin(an);
             ln(d, EX(0), EY(0), EX((rmaxAll + 6) * c), EY((rmaxAll + 6) * sn), 0.18, LineType::Center);
-            const std::string n = std::to_string(i2);
-            text(d, EX((rmaxAll + 9) * c) - textW(n, kTxt) / 2, EY((rmaxAll + 9) * sn) - 1.5, kTxt, n);
+        }
+        {   // narices tan juntas que los números se pisarían: un solo rótulo «1, 6» en el ángulo medio (decisión propia)
+            const double R = s * (rmaxAll + 9), hueco = 6.5 / std::max(R, 1.0) * 180 / kPi;
+            std::vector<std::pair<double, int>> v;
+            for (size_t i = 0; i < lobes.size(); i++) v.push_back({std::fmod(std::fmod(lobes[i].phi, 360.0) + 360.0, 360.0), (int)i + 1});
+            std::sort(v.begin(), v.end());
+            size_t ini = 0;
+            if (v.size() > 1 && v.front().first + 360 - v.back().first < hueco) {   // el grupo que cruza 0°
+                size_t k = v.size() - 1;
+                while (k > 1 && v[k].first - v[k - 1].first < hueco) k--;
+                std::rotate(v.begin(), v.begin() + k, v.end());
+                for (size_t i = 0; i < v.size() - k; i++) v[i].first -= 360;
+            }
+            while (ini < v.size()) {
+                size_t fin = ini + 1;
+                while (fin < v.size() && v[fin].first - v[fin - 1].first < hueco) fin++;
+                std::vector<int> ids; double med = 0;
+                for (size_t i = ini; i < fin; i++) { ids.push_back(v[i].second); med += v[i].first / (fin - ini); }
+                std::sort(ids.begin(), ids.end());
+                std::string n; for (int id : ids) n += (n.empty() ? "" : ", ") + std::to_string(id);
+                const double an = (90 + med) * kPi / 180;
+                text(d, EX((rmaxAll + 9) * std::cos(an)) - textW(n, kTxt) / 2, EY((rmaxAll + 9) * std::sin(an)) - 1.5, kTxt, n);
+                ini = fin;
+            }
         }
         const double a0 = 90 * kPi / 180;
         ln(d, EX(0), EY(0), EX(lobes[0].rmax * std::cos(a0 + 0.35)), EY(lobes[0].rmax * std::sin(a0 + 0.35)), kThin);
         arrow(d, EX(lobes[0].rmax * std::cos(a0 + 0.35)), EY(lobes[0].rmax * std::sin(a0 + 0.35)), -std::cos(a0 + 0.35), -std::sin(a0 + 0.35));
         const std::string tr1 = "R" + fmt(lobes[0].rmax);
-        text(d, EX((lobes[0].rmax + 2) * std::cos(a0 + 0.35)), EY((lobes[0].rmax + 2) * std::sin(a0 + 0.35)) + 1, kTxt, tr1);
+        {
+            double xr = EX((lobes[0].rmax + 2) * std::cos(a0 + 0.35)); const double yr = EY((lobes[0].rmax + 2) * std::sin(a0 + 0.35)) + 1;
+            for (auto& t : d.texts) if (std::fabs(t.y - yr) < kTxt && t.x < xr + textW(tr1, kTxt) + 0.5 && t.x + textW(t.s, t.height) > xr - 0.5 && t.x > EX(-rmaxAll - 12) && t.x < EX(rmaxAll + 12)) { xr = EX(lobes[0].rmax * std::cos(a0 + 0.35)) - textW(tr1, kTxt) - 1.5; break; }   // si pisa un número de nariz, va a la izquierda de la flecha
+            text(d, xr, yr, kTxt, tr1);
+        }
         d.dims.push_back({"radius", lobes[0].rmax, tr1});
         const double a3 = a0 + 1.6, rb = lobes[0].rb;
         ln(d, EX(0), EY(0), EX(rb * std::cos(a3)), EY(rb * std::sin(a3)), kThin);
@@ -1405,7 +1477,9 @@ bool layoutCam3D(const std::string& path, const Meta& meta, Drawing& d) {
         double a = 1e18, b2 = -1e18; for (int b = 0; b < GB; b++) if (hv2[b]) { a = std::min(a, zc[b]); b2 = std::max(b2, zc[b]); }
         if (std::getenv("DIEDRO_DBG")) std::fprintf(stderr, "drum nb=%d wmax=%g H=%g stroke=%g rOut=%g rIn=%g\n", nb, wmax, H, b2 - a, rOut, rIn);
         if (b2 - a < std::max(1.5, 0.05 * H)) return false;
-        std::sort(ws.begin(), ws.end()); gw = ws[ws.size() / 4]; (void)wsum; gdepth = rOut - rg; lo = a; hi = b2;
+        ws.clear();   // anchura perpendicular a la ranura: extensión z del contenedor menos el desnivel de la línea media (flanco inclinado), por cos de la pendiente
+        for (int b = 0; b < GB; b++) if (hv2[b]) { const int b0 = (b + GB - 1) % GB, b1 = (b + 1) % GB; const double dz = (hv2[b0] && hv2[b1]) ? std::fabs(zc[b1] - zc[b0]) / 2 : 0; ws.push_back(std::max(0.0, zh[b] - zl[b] - dz) * std::cos(std::atan(dz / (rOut * 3 * kPi / 180)))); }   // y se proyecta a la perpendicular de la ranura
+        std::sort(ws.begin(), ws.end()); gw = ws[ws.size() / 20]; (void)wsum; gdepth = rOut - rg; lo = a; hi = b2;
         for (int k = 0; k < NB; k++) { const int b = std::min(GB - 1, k / 3); have[k] = hv2[b]; hv[k] = zc[b] - z0; }
         lo -= z0; hi -= z0;
         notes.push_back(T("Leva de tambor: línea media z(θ) de la ranura sobre el cilindro desarrollado (z desde un extremo); θ antihorario visto desde +eje, 0° = eje X"));
@@ -2197,6 +2271,7 @@ std::string reasonTr(const std::string& r, const std::string& lang) {
     if (std::sscanf(r.c_str(), "pieza embutida: pared %lf mm, Ø%lf (revo", &a, &b) == 2) return sub("pieza embutida: pared {0} mm, Ø{1} (revolución con acuerdos concéntricos)", {f(a, "%.2f"), f(b, "%.0f") + " mm"});
     if (std::sscanf(r.c_str(), "pieza embutida: pared %lf mm, Ø%lf con fondo", &a, &b) == 2) return sub("pieza embutida: pared {0} mm, Ø{1} con fondo cerrado", {f(a, "%.2f"), f(b, "%.0f") + " mm"});
     if (std::sscanf(r.c_str(), "chapa de %lf mm con plegados", &a) == 1) return sub("chapa de {0} mm con plegados concéntricos", {f(a, "%.2f")});
+    if (std::sscanf(r.c_str(), "espesor de %lf mm", &a) == 1) return sub("espesor de {0} mm: ¿unidades del STEP distintas de mm (p. ej. µm)?", {f(a, "%.4f")});
     if (std::sscanf(r.c_str(), "lámina de %lf mm", &a) == 1) return sub("lámina de {0} mm", {f(a, "%.2f")});
     if (std::sscanf(r.c_str(), "forma libre: %lf%% del", &a) == 1) return sub("forma libre: {0}% del área son superficies no analíticas", {f(a, "%.0f")});
     if (std::sscanf(r.c_str(), "%d piezas", &n) == 1) return sub("{0} piezas", {std::to_string(n)});

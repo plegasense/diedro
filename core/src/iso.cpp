@@ -23,6 +23,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
 #include <algorithm>
+#include <queue>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -160,59 +161,74 @@ bool addIso(Drawing& d, const std::vector<IsoItem>& items, double maxScale, IsoR
     if (maxScale > 0) s = std::min(s, maxScale);
     const double ox = (R[0] + R[2]) / 2 - (lx + hx) / 2 * s, oy = (R[1] + R[3]) / 2 - (ly + hy) / 2 * s;
     std::stable_sort(tris.begin(), tris.end(), [](const Tri& a, const Tri& b) { return a.depth < b.depth; });  // lejos -> cerca
-    for (auto& t : tris) {
-        Poly p; p.gray = t.gray;
-        for (auto& q : t.p) p.pts.push_back({ox + q[0] * s, oy + q[1] * s});
-        d.polys.push_back(p);
-    }
-
-    // aristas marcadas como en el visor: aristas del B-rep (no las tangentes ni las costuras), solo los tramos vistos según un z-buffer de los mismos triángulos
+    // z-buffer de los triángulos: decide qué aristas se ven, dónde van los globos y en qué orden se pintan
     const double kPx = 4;  // celdas por mm de hoja
     const int gw = (int)((R[2] - R[0]) * kPx) + 3, gh = (int)((R[3] - R[1]) * kPx) + 3;
-    std::vector<float> zb((size_t)gw * gh, -1e30f);
+    const int ko = (size_t)gw * gh <= 700000 ? 2 : 1, ow = gw * ko, oh = gh * ko;   // el orden de pintado, al doble de resolución si la memoria lo permite
+    std::vector<float> zb((size_t)gw * gh, -1e30f), zw((size_t)ow * oh, -1e30f);
     std::vector<int> ib(res ? (size_t)gw * gh : 0, -1);   // pieza que se ve en cada celda
+    std::vector<int> win((size_t)ow * oh, -1);            // triángulo que se ve en cada celda (centro estrictamente dentro)
     auto gx = [&](double x) { return (x - (R[0] - 1)) * kPx; };
     auto gy = [&](double y) { return (y - (R[1] - 1)) * kPx; };
-    for (auto& t : tris) {
+    auto raster = [&](const Tri& t, int k_, double eps, auto&& fn, double grow = 0) {   // grow: celdas que se ensancha el triángulo
+        const int gW = gw * k_, gH = gh * k_;
         double X[3], Y[3];
-        for (int m = 0; m < 3; m++) { X[m] = gx(ox + t.p[m][0] * s); Y[m] = gy(oy + t.p[m][1] * s); }
+        for (int m = 0; m < 3; m++) { X[m] = k_ * gx(ox + t.p[m][0] * s); Y[m] = k_ * gy(oy + t.p[m][1] * s); }
         double den = (Y[1] - Y[2]) * (X[0] - X[2]) + (X[2] - X[1]) * (Y[0] - Y[2]);
-        if (std::fabs(den) < 1e-12) continue;
-        int i0 = std::max(0, (int)std::floor(std::min({X[0], X[1], X[2]}))), i1 = std::min(gw - 1, (int)std::ceil(std::max({X[0], X[1], X[2]})));
-        int j0 = std::max(0, (int)std::floor(std::min({Y[0], Y[1], Y[2]}))), j1 = std::min(gh - 1, (int)std::ceil(std::max({Y[0], Y[1], Y[2]})));
+        if (std::fabs(den) < 1e-12) return;
+        double ea = eps, eb = eps, ec = eps;
+        if (grow > 0) {
+            ea -= grow * std::hypot(X[2] - X[1], Y[2] - Y[1]) / std::fabs(den); eb -= grow * std::hypot(X[0] - X[2], Y[0] - Y[2]) / std::fabs(den);
+            ec -= grow * std::hypot(X[1] - X[0], Y[1] - Y[0]) / std::fabs(den);
+        }
+        int i0 = std::max(0, (int)std::floor(std::min({X[0], X[1], X[2]}))), i1 = std::min(gW - 1, (int)std::ceil(std::max({X[0], X[1], X[2]})));
+        int j0 = std::max(0, (int)std::floor(std::min({Y[0], Y[1], Y[2]}))), j1 = std::min(gH - 1, (int)std::ceil(std::max({Y[0], Y[1], Y[2]})));
         for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) {
             double px = i + 0.5, py = j + 0.5;
             double a = ((Y[1] - Y[2]) * (px - X[2]) + (X[2] - X[1]) * (py - Y[2])) / den;
             double b = ((Y[2] - Y[0]) * (px - X[2]) + (X[0] - X[2]) * (py - Y[2])) / den;
             double c = 1 - a - b;
-            const double eps = -0.02;
-            if (a < eps || b < eps || c < eps) continue;
-            float z = (float)(a * t.z[0] + b * t.z[1] + c * t.z[2]);
-            float& cell = zb[(size_t)j * gw + i];
-            if (z > cell) { cell = z; if (res) ib[(size_t)j * gw + i] = t.piece; }
+            if (a < ea || b < eb || c < ec) continue;
+            fn((size_t)j * gW + i, (float)(a * t.z[0] + b * t.z[1] + c * t.z[2]));
         }
+    };
+    const int nt = (int)tris.size();
+    for (int k = 0; k < nt; k++) {
+        const Tri& t = tris[k];
+        raster(t, 1, -0.02, [&](size_t c, float z) { if (z > zb[c]) { zb[c] = z; if (res) ib[c] = t.piece; } });
+        raster(t, ko, 0.0, [&](size_t c, float z) { if (z > zw[c]) { zw[c] = z; win[c] = k; } });
     }
-    if (res) {
-        res->box[0] = ox + lx * s; res->box[1] = oy + ly * s; res->box[2] = ox + hx * s; res->box[3] = oy + hy * s;
-        std::map<int, std::vector<int>> cells;
-        for (size_t c = 0; c < ib.size(); c++) if (ib[c] >= 0) cells[ib[c]].push_back((int)c);
-        for (auto& kv : cells) {
-            if (kv.second.size() < 16) continue;   // menos de ~1 mm² visible: el globo irá en las vistas
-            double cx = 0, cy = 0;
-            for (int c : kv.second) { cx += c % gw; cy += c / gw; }
-            cx /= kv.second.size(); cy /= kv.second.size();
-            double bestSc = -1e30; int bi = 0, bj = 0;
-            for (int c : kv.second) {   // punto más interior (vecinos de la misma pieza en 5x5), a igualdad el más cercano al centro de lo visible
-                const int i = c % gw, j = c / gw;
-                if ((i & 1) || (j & 1)) continue;
-                int cnt = 0;
-                for (int dj = -2; dj <= 2; dj++) for (int di = -2; di <= 2; di++) { int a = i + di, b = j + dj; if (a >= 0 && b >= 0 && a < gw && b < gh && ib[(size_t)b * gw + a] == kv.first) cnt++; }
-                const double sc = cnt * 1e4 - ((i - cx) * (i - cx) + (j - cy) * (j - cy));
-                if (sc > bestSc) { bestSc = sc; bi = i; bj = j; }
-            }
-            res->anchors.push_back({(double)kv.first, R[0] - 1 + (bi + 0.5) / kPx, R[1] - 1 + (bj + 0.5) / kPx, (double)kv.second.size()});
-        }
+    // algoritmo del pintor: el orden por profundidad del centro falla entre caras grandes que se tocan o se encajan (manchas junto a un
+    // agujero ocupado por un eje o en la unión con la base). Se impone «lo que cubre una celda se pinta antes que lo que en ella se ve»
+    // y, a igualdad, el orden por profundidad (orden topológico; un ciclo de solapes se rompe por el más lejano)
+    std::vector<std::vector<int>> after(nt);
+    std::vector<int> pending(nt, 0);
+    const float tolW = (float)(diag * 2e-4);
+    for (int k = 0; k < nt; k++) {
+        std::vector<int>& v = after[k];
+        raster(tris[k], ko, 0.0, [&](size_t c, float z) { const int w = win[c]; if (w >= 0 && w != k && zw[c] - z > tolW && (v.empty() || v.back() != w)) v.push_back(w); });
+        // un solape más fino que una celda no deja ningún centro dentro (rendijas claras junto al agujero con eje): se mira también media celda
+        // fuera, pero solo si lo que allí se ve está claramente delante (en las uniones a tope la profundidad casi coincide y no se toca)
+        raster(tris[k], ko, 0.0, [&](size_t c, float z) { const int w = win[c]; if (w >= 0 && w != k && zw[c] - z > 50 * tolW && (v.empty() || v.back() != w)) v.push_back(w); }, 0.6);
+        std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end());
+        for (int w : v) pending[w]++;
     }
+    std::priority_queue<int, std::vector<int>, std::greater<int>> ready;
+    std::vector<char> done(nt, 0);
+    for (int k = 0; k < nt; k++) if (!pending[k]) ready.push(k);
+    for (int n = 0, next = 0; n < nt; n++) {
+        while (!ready.empty() && done[ready.top()]) ready.pop();
+        int k;
+        if (!ready.empty()) { k = ready.top(); ready.pop(); }
+        else { while (done[next]) next++; k = next; }
+        done[k] = 1;
+        Poly p; p.gray = tris[k].gray;
+        for (auto& q : tris[k].p) p.pts.push_back({ox + q[0] * s, oy + q[1] * s});
+        d.polys.push_back(p);
+        for (int w : after[k]) if (!--pending[w] && !done[w]) ready.push(w);
+    }
+
+    // aristas marcadas como en el visor: aristas del B-rep (no las tangentes ni las costuras), solo los tramos vistos según el z-buffer
     const double tolZ = diag * 0.002 + 2.5 / kPx / s;
     auto visible = [&](V3 P) {
         double X = gx(ox + dot(P, right) * s), Y = gy(oy + dot(P, up) * s);
@@ -226,6 +242,7 @@ bool addIso(Drawing& d, const std::vector<IsoItem>& items, double maxScale, IsoR
         return zz >= best - tolZ;
     };
     size_t nEdgePoly = 0;
+    const size_t edge0 = d.polys.size();
     for (auto& it : items) {
         if (it.sh.IsNull()) continue;
         TopTools_IndexedDataMapOfShapeListOfShape em;
@@ -272,6 +289,38 @@ bool addIso(Drawing& d, const std::vector<IsoItem>& items, double maxScale, IsoR
                     }
                 }
             }
+        }
+    }
+    if (res) {   // punto de cada globo: dentro de la zona visible de su pieza y lejos de contornos y aristas dibujadas
+        res->box[0] = ox + lx * s; res->box[1] = oy + ly * s; res->box[2] = ox + hx * s; res->box[3] = oy + hy * s;
+        const int far = (int)(3 * kPx);   // 3 mm bastan: a partir de ahí manda la cercanía al centro de lo visible
+        std::vector<int> dist((size_t)gw * gh, far);
+        for (int j = 0; j < gh; j++) for (int i = 0; i < gw; i++) {
+            const size_t c = (size_t)j * gw + i;
+            if (ib[c] < 0 || i == 0 || j == 0 || i == gw - 1 || j == gh - 1 || ib[c - 1] != ib[c] || ib[c + 1] != ib[c] || ib[c - gw] != ib[c] || ib[c + gw] != ib[c]) dist[c] = 0;
+        }
+        for (size_t q = edge0; q < d.polys.size(); q++) {   // eje de cada trazo de arista
+            const auto& e2 = d.polys[q].pts;
+            const double ax = gx((e2[0].first + e2[3].first) / 2), ay = gy((e2[0].second + e2[3].second) / 2), bx = gx((e2[1].first + e2[2].first) / 2), by = gy((e2[1].second + e2[2].second) / 2);
+            const int n = (int)std::hypot(bx - ax, by - ay) + 1;
+            for (int m = 0; m <= n; m++) { const int i = (int)(ax + (bx - ax) * m / n), j = (int)(ay + (by - ay) * m / n); if (i >= 0 && j >= 0 && i < gw && j < gh) dist[(size_t)j * gw + i] = 0; }
+        }
+        for (int j = 1; j < gh - 1; j++) for (int i = 1; i < gw - 1; i++) { const size_t c = (size_t)j * gw + i; dist[c] = std::min({dist[c], dist[c - 1] + 1, dist[c - gw] + 1, dist[c - gw - 1] + 1, dist[c - gw + 1] + 1}); }
+        for (int j = gh - 2; j > 0; j--) for (int i = gw - 2; i > 0; i--) { const size_t c = (size_t)j * gw + i; dist[c] = std::min({dist[c], dist[c + 1] + 1, dist[c + gw] + 1, dist[c + gw + 1] + 1, dist[c + gw - 1] + 1}); }
+        std::map<int, std::vector<int>> cells;
+        for (size_t c = 0; c < ib.size(); c++) if (ib[c] >= 0) cells[ib[c]].push_back((int)c);
+        for (auto& kv : cells) {
+            if (kv.second.size() < 16) continue;   // menos de ~1 mm² visible: el globo irá en las vistas
+            double cx = 0, cy = 0;
+            for (int c : kv.second) { cx += c % gw; cy += c / gw; }
+            cx /= kv.second.size(); cy /= kv.second.size();
+            double bestSc = -1e30; int bi = 0, bj = 0;
+            for (int c : kv.second) {
+                const int i = c % gw, j = c / gw;
+                const double sc = dist[c] * 1e7 - ((i - cx) * (i - cx) + (j - cy) * (j - cy));
+                if (sc > bestSc) { bestSc = sc; bi = i; bj = j; }
+            }
+            res->anchors.push_back({(double)kv.first, R[0] - 1 + (bi + 0.5) / kPx, R[1] - 1 + (bj + 0.5) / kPx, (double)kv.second.size()});
         }
     }
     d.groups.push_back("Isométrica");

@@ -96,7 +96,7 @@ def build(lang, text, limit):
         w = max([p[0] for c in cs for p in c] or [0])
         res.append((w, cs))
     return res
-out = ['// GENERADO por core/tools/gen_notice_paths.py (HarfBuzz + Noto Sans, OFL 1.1). No editar a mano.', '#include "notice_paths.hpp"', 'namespace diedro {']
+out = ['// SPDX-License-Identifier: GPL-3.0-or-later AND OFL-1.1', '// Copyright (C) Plegasense', '// GENERADO por core/tools/gen_notice_paths.py (HarfBuzz + Noto Sans, OFL 1.1). No editar a mano.', '#include "notice_paths.hpp"', 'namespace diedro {']
 tab = []
 for li, lang in enumerate(LANGS):
     for si, key in enumerate(KEYS):

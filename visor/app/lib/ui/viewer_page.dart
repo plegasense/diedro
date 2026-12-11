@@ -1788,7 +1788,9 @@ class _ViewerPageState extends State<ViewerPage> {
               Positioned(
                 right: 12,
                 top: 0,
-                bottom: doc is ToolpathDocument
+                bottom: _cad?.measuring == true || _cad?.selectedPmi != null
+                    ? 150   // la tarjeta de medida no tapa botones (la barra se desplaza)
+                    : doc is ToolpathDocument
                     ? 250
                     : (_tmf != null ? (_tmf!.multiPlate ? 140 : 70) : 0),
                 child: Center(child: _toolbar(doc)),

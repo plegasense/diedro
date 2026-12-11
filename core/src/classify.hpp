@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 #include "profile.hpp"
+#include "drawing.hpp"
 
 namespace diedro {
 // Grupo al que pertenece una pieza (numeración de docs/COBERTURA.md). 0 = sin clasificar.
@@ -35,4 +36,6 @@ const char* groupName(int g);
 Classification classifyStep(const std::string& path);
 // Motor de dibujo según el grupo (interno, el usuario no lo ve). Con confianza baja o grupo sin motor propio decide preferPrism.
 bool chooseEnginePrism(const std::string& path, const Profile& p);
+// Torneado inválido: ¿vale sustituirlo por el plano prismático d2?
+bool turnedFallbackOk(const Drawing& d2, const Profile& p, const std::string& lang);
 }

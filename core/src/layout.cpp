@@ -175,12 +175,28 @@ std::vector<std::vector<Pt>> materialLoops(const Profile& p, double polyHy = 0, 
                 if (c == 1) open.push_back(q);
             }
         }
+        if (polyHy > 0 && open.size() == 4) {   // prisma exterior con un cuello/corona de revolución: el extremo de la corona se cierra con su plano; los otros dos extremos, por la silueta del prisma
+            size_t bi = 4, bj = 4; double bg = 1e18;
+            for (size_t i = 0; i < 4; i++) for (size_t j = i + 1; j < 4; j++)
+                if (near(open[i].z, open[j].z) && std::fabs(open[i].r - open[j].r) < bg) { bg = std::fabs(open[i].r - open[j].r); bi = i; bj = j; }
+            if (bi < 4 && bg < rm) {
+                es.push_back({open[bi], open[bj], -1}); if (walls) walls->push_back({open[bi], open[bj]});
+                std::vector<Pt> rest; for (size_t i = 0; i < 4; i++) if (i != bi && i != bj) rest.push_back(open[i]);
+                open = rest;
+            }
+        }
         std::vector<char> done(open.size(), 0);
         std::vector<E> add;
         bool ok = open.size() >= 2 && open.size() <= 8 && open.size() % 2 == 0;
-        if (polyHy > 0 && open.size() == 2 && !near(open[0].z, open[1].z) && polyHy > std::max(open[0].r, open[1].r)) {  // prisma exterior: el contorno cierra por la silueta de sus aristas
+        if (polyHy > 0 && open.size() == 2 && !near(open[0].z, open[1].z) && polyHy > std::min(open[0].r, open[1].r)) {  // prisma exterior: el contorno cierra por la silueta de sus aristas
             Pt a{open[0].z, polyHy}, b{open[1].z, polyHy};
             es.push_back({open[0], a, -1}); es.push_back({a, b, -1}); es.push_back({b, open[1], -1});
+            ok = false;
+        }
+        if (ok && p.hexes.empty() && open.size() == 2 && near(open[0].r, 0) != near(open[1].r, 0) && std::hypot(open[0].z - open[1].z, open[0].r - open[1].r) > 0.6 * rm) {   // un extremo en el eje (fondo de un centro) y otro en la pared (cara extrema con plano/chaflán): cierra por el plano del extremo y el eje
+            const Pt ax = near(open[0].r, 0) ? open[0] : open[1], wl = near(open[0].r, 0) ? open[1] : open[0];
+            Pt c{wl.z, 0};
+            es.push_back({wl, c, -1}); es.push_back({c, ax, -1});
             ok = false;
         }
         for (size_t i = 0; ok && i < open.size(); i++) {
@@ -271,6 +287,7 @@ void mask(Drawing& d, double cx, double cy, double w, double h) {
 
 struct Opt {
     bool dense = false;
+    bool tight = false;                // sin la reserva a la derecha de la vista transversal (un solo chavetero: ahí no hay cotas)
     double minS = 0;                   // escala mínima exigida (agrandar la hoja si hace falta)
     double wz0 = 0, wz1 = 0;           // ventana de detalle (wz1 > wz0): sus cotas van en la vista de detalle
     std::vector<double> mainR;         // detalle: radios que la vista principal ya acota (fuera de la ventana)
@@ -307,6 +324,13 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         if (s.kind == Seg::Arc) rmax = std::max(rmax, s.mr);
         anyInner |= s.inner;
     }
+    bool soloInterior = anyInner;   // casquillo hexagonal: el contorno exterior son las caras planas; la escala y las cotas se separan hasta los vértices
+    for (auto& s : p.segs) soloInterior &= s.inner;
+    if (soloInterior && p.cuts.size() >= 3) rmax = std::max(rmax, p.cuts[0].h / std::cos(M_PI / p.cuts.size()));
+    if (!soloInterior && p.cuts.size() >= 3) {   // prisma regular exterior con un collar de revolución menor (tuerca con collarín): la escala y la vista transversal deben alcanzar los vértices
+        bool reg = true; for (auto& c : p.cuts) reg &= !c.slot && c.rin == 0 && std::fabs(c.h - p.cuts[0].h) < 1e-3 && c.z0 == p.cuts[0].z0 && c.z1 == p.cuts[0].z1;
+        if (reg) rmax = std::max(rmax, p.cuts[0].h / std::cos(M_PI / p.cuts.size()));
+    }
     const double L = p.length;
 
     // ---- clasificación de segmentos blandos (chaflán / acuerdo)
@@ -315,7 +339,14 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
     std::vector<std::string> lab(n);
     for (int i = 0; i < n; i++) {
         const Seg& s = p.segs[i];
-        if (s.kind == Seg::Line && isChamfer(s, rmax)) {
+        auto endChamfer = [&]() {   // chaflán 45° en el extremo de un cilindro mayor que 1/4 del radio máximo (espárrago de un separador): la cara plana de un lado y el cilindro del mismo radio del otro
+            if (s.kind != Seg::Line || s.inner) return false;
+            double dz = s.z1 - s.z0, dr = std::fabs(s.r1 - s.r0);
+            if (dz < kEps || std::fabs(dz - dr) > 0.01 * std::max(dz, dr) || dz > 0.4 * std::max(s.r0, s.r1)) return false;
+            const int big = s.r0 > s.r1 ? 0 : 1; int e0, e1, a = neighbour(p, i, 1 - big, e0), b = neighbour(p, i, big, e1);
+            return a >= 0 && b >= 0 && p.segs[a].kind == Seg::Plane && p.segs[b].kind == Seg::Line && !p.segs[b].inner && near(p.segs[b].r0, p.segs[b].r1) && near(p.segs[b].r0, std::max(s.r0, s.r1));
+        };
+        if (s.kind == Seg::Line && (isChamfer(s, rmax) || endChamfer())) {
             soft[i] = 1;
             double c = s.z1 - s.z0;
             lab[i] = fmt(c) + "×45°";
@@ -381,6 +412,7 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
     bool polyPre = p.cuts.size() >= 3;  // prisma regular: su arranque es el chaflán del hexágono, no una cota
     for (auto& c : p.cuts) polyPre &= !c.slot && near(c.h, p.cuts[0].h) && near(c.z0, p.cuts[0].z0) && near(c.z1, p.cuts[0].z1);
     for (auto& c : p.cuts) { if (polyPre) break; bool dup = false; for (double q : keep) dup |= near(q, c.z0); if (!dup && c.z0 > kEps) keep.push_back(c.z0); }
+    for (size_t i = 1; i < p.cuts.size() && !polyPre; i++) { const double z1 = p.cuts[i].z1; bool dup = false; for (double q : keep) dup |= near(q, z1); if (!dup && z1 > kEps && z1 < L - kEps && !p.cuts[i].thru) keep.push_back(z1); }   // el otro extremo del rasgo: posición axial completa (el primero lleva su cota de longitud arriba)
     for (auto& h : p.rholes) { bool dup = false; for (double q : keep) dup |= near(q, h.z); if (!dup && h.z > kEps) keep.push_back(h.z); }
     if (polyPre) {  // chaflanes y arandela del prisma regular: sus extremos (sin cara plana) no se acotan; quedan los escalones y la longitud total
         const double b = p.cuts[0].z1;
@@ -388,8 +420,9 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         for (auto& sg : p.segs) if (sg.kind == Seg::Plane && sg.z0 >= b - kEps && sg.z0 < zEnd) zEnd = sg.z0;
         auto plane = [&](double z) { for (auto& sg : p.segs) if (sg.kind == Seg::Plane && near(sg.z0, z)) return true; return false; };
         auto nearPlane = [&](double z) { if (z < 0.7 || z > L - 0.7) return true; for (auto& sg : p.segs) if (sg.kind == Seg::Plane && std::fabs(sg.z0 - z) < 0.7) return true; return false; };
+        auto innerEnd = [&](double z) { for (auto& sg : p.segs) if (sg.inner && sg.kind != Seg::Plane && (near(sg.z0, z) || near(sg.z1, z))) return true; return false; };  // fondo/boca de un taladro: sí se acota
         auto bound = [&](double z) { return (near(z, p.cuts[0].z0) || near(z, p.cuts[0].z1)) && !nearPlane(z); };  // arranque/fin del prisma lejos de cualquier escalón: es un hombro real
-        keep.erase(std::remove_if(keep.begin(), keep.end(), [&](double z) { return z > kEps && z < L - kEps && z <= zEnd + kEps && !plane(z) && !bound(z); }), keep.end());
+        keep.erase(std::remove_if(keep.begin(), keep.end(), [&](double z) { return z > kEps && z < L - kEps && z <= zEnd + kEps && !plane(z) && !bound(z) && !innerEnd(z); }), keep.end());
     }
     zs = keep;
     if (win) zs.erase(std::remove_if(zs.begin(), zs.end(), [&](double z) { return z > o.wz0 + kEps && z < o.wz1 - kEps; }), zs.end());
@@ -403,6 +436,12 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         double r = -1;
         for (auto& s : p.segs)
             if (s.kind == Seg::Line && !s.inner && near(s.r0, s.r1) && s.z0 - kEps <= z && z <= s.z1 + kEps) r = std::max(r, s.r0);
+        return r;
+    };
+    auto innerRAt = [&](double z) {  // radio del agujero cilíndrico que cubre z (0 si no hay)
+        double r = 0;
+        for (auto& s : p.segs)
+            if (s.kind == Seg::Line && s.inner && near(s.r0, s.r1) && s.z0 - kEps <= z && z <= s.z1 + kEps) r = std::max(r, s.r0);
         return r;
     };
     for (size_t i = 0; i + 1 < zs.size(); i++) {
@@ -534,21 +573,24 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
     for (auto& c : p.cuts) polyPrism &= !c.slot && near(c.h, p.cuts[0].h) && near(c.z0, p.cuts[0].z0) && near(c.z1, p.cuts[0].z1);
     {
         const double a1 = !p.cuts.empty() ? p.cuts[0].ang : !p.rholes.empty() ? p.rholes[0].ang : 0;
-        const std::string ref1 = !p.cuts.empty() ? "C1" : "H1";
+        const std::string ref1 = !p.cuts.empty() ? "K1" : "H1";
         auto deg = [&](double a) { return std::fmod(a - a1 + 4 * M_PI, 2 * M_PI) * 180 / M_PI; };
         auto aligned = [&](double a) { double x = std::fmod(deg(a), 90); return x < 0.05 || 90 - x < 0.05; };
-        if (p.threadExtD > 0) notes.push_back(Tf("rosca helicoidal exterior de Ø{0} (cresta) no modelada: acotar según su norma de rosca", {fmt(p.threadExtD)}));
-        if (p.thread) notes.push_back(T("rosca helicoidal interior no modelada: acotar según su norma de rosca"));
-        if (polyPrism) notes.push_back(Tf("prisma de {0} caras, {1} entre caras, longitud {2}", {std::to_string(p.cuts.size()), fmt(2 * p.cuts[0].h), fmt(p.cuts[0].z1 - p.cuts[0].z0)}));
+        if (p.threadExtD > 0) notes.push_back(Tf("rosca helicoidal exterior de Ø{0} (cresta) no representada: acotar según su norma de rosca", {fmt(p.threadExtD)}));
+        if (p.thread) notes.push_back(T("rosca helicoidal interior no representada: acotar según su norma de rosca"));
+        for (auto& nt : p.notches) notes.push_back(Tf("{0} almenas (ranuras abiertas por la cara superior): ancho {1}, profundidad {2}", {std::to_string((int)nt[0]), fmt(nt[1]), fmt(nt[2])}));
+        if (polyPrism && p.cuts[0].z1 - p.cuts[0].z0 >= 0.3 && 2 * p.cuts[0].h >= 1.0) notes.push_back(Tf("prisma de {0} caras, {1} entre caras, longitud de las caras {2}", {std::to_string(p.cuts.size()), fmt(2 * p.cuts[0].h), fmt(p.cuts[0].z1 - p.cuts[0].z0)}));
         for (size_t i = 0; i < p.cuts.size() && !polyPrism; i++) {
             const Cut& c = p.cuts[i];
             double zm = 0.5 * (c.z0 + c.z1), R = outerRAt(zm);
             if (R < 0) R = rmax;
-            std::string t = "C" + std::to_string(i + 1) + ": ";
-            if (c.slot) t += Tf("chavetero/ranura, ancho {0}, {1} desde la cara opuesta", {fmt(c.w), fmt((c.rin > 0 ? c.rin : R) + c.h)});
+            std::string t = "K" + std::to_string(i + 1) + ": ";
+            if (c.thru) t += Tf("ranura pasante, ancho {0}", {fmt(c.w)});
+            else if (c.slot) t += Tf("chavetero/ranura, ancho {0}, {1} desde la cara opuesta", {fmt(c.w), fmt((c.rin > 0 ? c.rin : R) + c.h)});
             else t += Tf("plano a {0} del eje", {fmt(c.h)});
             t += ", " + Tf("longitud {0}", {fmt(c.z1 - c.z0)});
-            if (i && !aligned(c.ang)) t += ", " + Tf("a {0}° de {1}", {fnum(deg(c.ang)), "C1"});
+            if (c.round0 || c.round1) t += std::string(c.round0 && c.round1 ? ", 2× " : ", ") + "R(" + fmt(c.w / 2) + ")";   // radio como cota auxiliar (ISO 129-1 7.3.3, nota)
+            if (i && !aligned(c.ang)) t += ", " + Tf("a {0}° de {1}", {fnum(deg(c.ang)), "K1"});
             notes.push_back(t);
         }
         for (size_t i = 0; i < p.rholes.size(); i++) {
@@ -562,14 +604,14 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         for (auto& hx : p.hexes) notes.push_back(Tf("Hueco hexagonal {0} entre caras, prof. {1}", {fmt(hx.af), fmt(hx.z1 - hx.z0)}));
     }
     bool hasLeaders = false;
-    for (int i = 0; i < n; i++) hasLeaders |= soft[i] == 1;
+    for (int i = 0; i < n; i++) hasLeaders |= soft[i] == 1 || (p.segs[i].kind == Seg::Arc && !soft[i] && p.segs[i].mr > kEps && (p.segs[i].inner ? p.segs[i].mr > std::min(p.segs[i].r0, p.segs[i].r1) + kEps : p.segs[i].mr < std::min(p.segs[i].r0, p.segs[i].r1) - kEps));
     // pieza achatada (arandela, disco): se añade la vista desde el extremo (círculos), como en los planos de arandelas; llena la hoja y aclara el contorno
     const bool discView = !o.detail && !o.det && !polyPrism && p.cuts.empty() && p.sites.empty() && p.rholes.empty() && p.hexes.empty() && L < 0.5 * 2 * rmax;
     const bool hasEnd = !p.sites.empty() || discView;
     const bool hasCuts = !p.cuts.empty(), hasFeat = hasCuts || !p.rholes.empty();
     const int nViews = (hasEnd ? 1 : 0) + (hasCuts ? 1 : 0);
     const double topRes = hasLeaders && hasFeat ? 28 : (hasLeaders || hasFeat) ? 16 : 6;
-    const double dimW = hasCuts ? 34 : 0;
+    const double dimW = hasCuts ? (o.tight ? 6 : 34) : 0;
     // notas a la izquierda del cajetín (hueco de 87 mm en A4) si caben: no restan alto a las vistas
     bool notesBeside = !o.detail && notes.size() <= 7 && p.unsupported.empty() && d.warnings.empty();
     for (auto& nt : notes) notesBeside &= textW(nt, kTxt) <= 80;
@@ -648,7 +690,7 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
                 if (s < o.minS) break;
                 const double zh = zhB - lenBlockH(s);
                 bool ok = s * L <= zw + (s > 1 ? 12 : 0) && s * 2 * rmax <= zh;   // holgura: 2:1 que se pasa por poco de la reserva de cotas
-                if (ok && nViews) ok = s * L + 15 + 2 * rmax * s + dimW <= zw && nViews * (2 * rmax * s + 30) <= zh + 24;
+                if (ok && nViews) ok = s * L + 15 + 2 * rmax * s + dimW <= zw + (o.tight && s > 1 ? 12 : 0) && nViews * (2 * rmax * s + 30) <= zh + 24;
                 bool okS = false;  // vista principal en la franja izquierda a toda la altura (el cajetín solo ocupa la mitad derecha)
                 if (!ok && notesBeside && !o.det) {
                     const double bx0 = cand.w - margO - std::min(180.0, cand.w - margL - margO), stripW = bx0 - 5 - (margL + 15);
@@ -720,18 +762,6 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
             bool eqd = true; for (auto& q : g.pos) eqd &= near(std::hypot(q.x, q.y), dist);
             if (eqd) for (auto& h : g.st) if (h.r < dist) rotH.push_back({dist - h.r, dist + h.r, h.z0, h.z1});
         }
-    auto carvedFace = [&](const Seg& g, double sg) {   // cara plana interrumpida por la abertura de un taladro girado
-        if (rotH.empty() || g.kind != Seg::Plane) return false;
-        const double ra = std::min(g.r0, g.r1), rb = std::max(g.r0, g.r1);
-        std::vector<std::pair<double, double>> cut;
-        for (auto& h : rotH) if ((near(h.z0, g.z0) || near(h.z1, g.z0)) && h.r1 > ra && h.r0 < rb) cut.push_back({std::max(h.r0, ra), std::min(h.r1, rb)});
-        if (cut.empty()) return false;
-        std::sort(cut.begin(), cut.end());
-        double cur = ra;
-        for (auto& c : cut) { if (c.first > cur + 1e-6) line(d, X(g.z0), Y(sg * cur), X(g.z0), Y(sg * c.first), kThick); cur = std::max(cur, c.second); }
-        if (cur < rb - 1e-6) line(d, X(g.z0), Y(sg * cur), X(g.z0), Y(sg * rb), kThick);
-        return true;
-    };
     // ---- contorno (ambas mitades)
     for (int i = 0; i < n; i++) {
         const Seg& g = p.segs[i];
@@ -740,25 +770,39 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
                 double a0, a1;
                 arcAngles(g, sg, a0, a1);
                 d.arcs.push_back({X(g.cz), Y(sg * g.cr), s * g.rad, a0, a1, LineType::Continuous, kThick});
-            } else if (!carvedFace(g, sg)) {
+            } else {
                 line(d, X(g.z0), Y(sg * g.r0), X(g.z1), Y(sg * g.r1), g.brk ? kThin : kThick);
             }
         }
     }
-    // uniones visibles entre superficies (círculo visto de canto) en vista exterior; en sección el contorno basta
-    if (!anyInner) {
+    // aristas circulares vistas de canto (ISO 128-24, 01.2): uniones entre superficies y resaltes; el contorno solo traza la corona de una cara plana.
+    // En corte solo se ven las del hueco (ISO 128-44: lo que queda tras el plano de corte) y, fuera del corte local, las exteriores
+    auto aristas = [&](bool inner, const std::function<bool(double)>& vis) {
         for (int i = 0; i < n; i++) {
             const Seg& g = p.segs[i];
-            if (g.kind == Seg::Plane) continue;
+            if (g.kind != Seg::Plane) {
+                for (int e = 0; g.inner == inner && e < 2; e++) {
+                    int eo, j = neighbour(p, i, e, eo);
+                    if (j < 0 || j < i || p.segs[j].kind == Seg::Plane) continue;
+                    Pt q = endPt(g, e);
+                    if (q.r < kEps || !vis(q.z) || tangentJoin(g, e, p.segs[j], eo)) continue;
+                    line(d, X(q.z), Y(q.r), X(q.z), Y(-q.r), kThick);
+                }
+                continue;
+            }
+            // la cara no distingue hueco de exterior: lo dice la superficie vecina en su borde de menor radio
+            const double rs = std::min(g.r0, g.r1);
+            if ((polyPrism && !inner) || g.brk || rs < kEps || !vis(g.z0)) continue;
+            bool sharp = false, cut = false;
             for (int e = 0; e < 2; e++) {
                 int eo, j = neighbour(p, i, e, eo);
-                if (j < 0 || j < i || p.segs[j].kind == Seg::Plane) continue;
-                Pt q = endPt(g, e);
-                if (q.r < kEps || tangentJoin(g, e, p.segs[j], eo)) continue;
-                line(d, X(q.z), Y(q.r), X(q.z), Y(-q.r), kThick);
+                if (j >= 0 && p.segs[j].kind != Seg::Plane && p.segs[j].inner == inner && near(endPt(g, e).r, rs)) sharp |= !tangentJoin(g, e, p.segs[j], eo);
             }
+            for (auto& c : p.cuts) cut |= !inner && g.z0 > c.z0 - kEps && g.z0 < c.z1 + kEps;   // un plano o ranura que alcanza la cara interrumpe la arista
+            if (sharp && !cut) line(d, X(g.z0), Y(-rs), X(g.z0), Y(rs), kThick);
         }
-    }
+    };
+    if (!anyInner) aristas(false, [](double) { return true; });
     // rayado en sección
     if (anyInner) {
         double hyP = 0;
@@ -780,6 +824,8 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
             if (zones.empty() || tot > 0.4 * L) zones.clear();
             for (auto& z : zones) { z.first = std::max(0.0, z.first - 3); z.second = std::min(L, z.second + 3); }
         }
+        aristas(true, [](double) { return true; });
+        if (!zones.empty()) aristas(false, [&](double z) { for (auto& q : zones) if (z > q.first - kEps && z < q.second + kEps) return false; return true; });
         for (auto& lp : loops)
             for (double sg : {1.0, -1.0}) {
                 std::vector<V2> poly;
@@ -824,6 +870,7 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
                 } else hatch(d, poly, 3.0);
             }
         for (auto& h : rotH) for (double sg : {1.0, -1.0}) {   // paredes del taladro (trazo grueso) y fondo si es ciego
+            line(d, X(h.z0) - 2, Y(sg * (h.r0 + h.r1) / 2), X(h.z1) + 2, Y(sg * (h.r0 + h.r1) / 2), 0.18, LineType::Center);   // eje del taladro (ISO 128-24, 04.1)
             line(d, X(h.z0), Y(sg * h.r0), X(h.z1), Y(sg * h.r0), kThick); line(d, X(h.z0), Y(sg * h.r1), X(h.z1), Y(sg * h.r1), kThick);
             for (double zz : {h.z0, h.z1}) if (zz > kEps && zz < L - kEps) {
                 bool onFace = false; for (auto& g : p.segs) if (g.kind == Seg::Plane && near(g.z0, zz) && std::max(g.r0, g.r1) > h.r0 && std::min(g.r0, g.r1) < h.r1) onFace = true;
@@ -863,6 +910,10 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
     };
     auto addDia = [&](double r, bool inner, double za, double zb) {
         if (r < 0.025) return;
+        if (!inner) for (auto& c : p.cuts) {   // entre caras de un hexágono/plano doble no es un Ø: el círculo inscrito ya lo da la cota «entre caras»
+            if (c.slot) continue;
+            for (auto& o : p.cuts) if (&o != &c && !o.slot && near(o.z0, c.z0) && near(o.z1, c.z1) && std::fabs(std::fabs(std::remainder(o.ang - c.ang, 2 * M_PI)) - M_PI) < 1e-3 && (std::fabs(2 * r - (c.h + o.h)) < 0.02 * (c.h + o.h) || (p.cuts.size() == 6 && std::fabs(2 * r - (c.h + o.h) * 2 / std::sqrt(3.0)) < 0.01 * (c.h + o.h) * 2 / std::sqrt(3.0)))) return;
+        }
         for (auto& q : done) if (q.inner == inner && near(q.r, r) && !((zb - za) * s >= 6 && (q.zm < std::min(za, zb) - kEps || q.zm > std::max(za, zb) + kEps))) return;   // A1 (ISO 129-1 §4.1): cada tramo ancho separado del mismo Ø lleva su cota
         double zm = 0.5 * (za + zb);
         std::string t = "Ø" + fmt(2 * r), tk = "Ø" + fmtK(2 * r);
@@ -911,7 +962,8 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
                         }
                 }
             }
-            if (!grooved && !o.detail && std::min(za, zb) > 0.5 && std::max(za, zb) < L - 0.5 && (X(std::max(za, zb)) - X(std::min(za, zb))) < 6 && (throughHatch || !free(x))) {   // H1: Ø de un rebaje estrecho: directriz con flecha sobre el propio rebaje (ISO 129-1 §5.4/§7.1: cota con directriz), no una cota lejos con auxiliares sobre el muñón vecino
+            bool hollowOut = false; for (auto& g : p.segs) if (!g.inner && g.kind != Seg::Plane && std::max(g.r0, g.r1) > r + 0.2) hollowOut = true;   // directriz solo en rebajes: la banda de mayor Ø (cabeza) lleva cota normal
+            if (!grooved && !o.detail && hollowOut && std::min(za, zb) > 0.5 && std::max(za, zb) < L - 0.5 && (X(std::max(za, zb)) - X(std::min(za, zb))) < 6 && (throughHatch || !free(x))) {   // H1: Ø de un rebaje estrecho: directriz con flecha sobre el propio rebaje (ISO 129-1 §5.4/§7.1: cota con directriz), no una cota lejos con auxiliares sobre el muñón vecino
                 const double lx = X(zm), tw0 = textW(sameN(r, za, zb) + t, kTxt); double dx0 = 3.0;
                 double lh = 9; bool clash = false;
                 {   // el rótulo no debe pisar otro texto, otra línea ni otro rótulo de directriz
@@ -966,13 +1018,6 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
             }
             usedX.push_back(x);
         }
-        if (Y(r) - Y(-r) < 7) {   // cota corta (ISO 129-1 5.4): flechas por fuera apuntando hacia dentro, con tramo de línea a cada lado
-            line(d, x, Y(r) + 6, x, Y(-r) - 6);
-            arrow(d, x, Y(r), 0, 1); arrow(d, x, Y(-r), 0, -1);
-        } else {
-            line(d, x, Y(r), x, Y(-r));
-            arrow(d, x, Y(r), 0, -1); arrow(d, x, Y(-r), 0, 1);
-        }
         std::string shown = withTol(t, tk, 2 * r, true);
         double pitch;
         std::string th = threadOf(tk, pitch);
@@ -988,10 +1033,20 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         }
         if (!inner) shown = sameN(r, za, zb) + shown;
         double tw = textW(shown, kTxt);
-        if (Y(r) - Y(-r) < 7) {   // ISO 129-1 5.4: con flechas por fuera el texto va también fuera, prolongando la línea de cota, no sobre la pieza
+        const double span = Y(r) - Y(-r);
+        const bool shortDim = span < std::max(7.0, tw + 2);   // ni el valor cabe entre las líneas de referencia
+        if (shortDim || span < tw + 8) {   // sitio justo (ISO 129-1 §5.4.1): flechas por fuera sobre la línea de cota prolongada; el valor no las tapa
+            const double ext = shortDim ? 6 : 4;
+            line(d, x, Y(r) + ext, x, Y(-r) - ext);
+            arrow(d, x, Y(r), 0, 1); arrow(d, x, Y(-r), 0, -1);
+        } else {
+            line(d, x, Y(r), x, Y(-r));
+            arrow(d, x, Y(r), 0, -1); arrow(d, x, Y(-r), 0, 1);
+        }
+        if (shortDim) {   // ISO 129-1 5.4: con flechas por fuera el texto va también fuera, prolongando la línea de cota, no sobre la pieza
             text(d, x - 0.6, Y(r) + 7, kTxt, shown, 90);
         } else {
-            mask(d, x - 1.9, cy, kTxt + 1, tw + 2);
+            mask(d, x - 1.6, cy, kTxt + 0.3, tw + 2);   // no más ancha que el valor: tapaba la arista del resalte vecino
             text(d, x - 0.6, cy - tw / 2, kTxt, shown, 90);
         }
         d.dims.push_back({"diameter", 2 * r, t, tk});
@@ -1003,7 +1058,7 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         if (((g.z1 - g.z0) * s < 6 && near(g.r0, g.r1)) != (pass == 1)) continue;
         if (soft[i]) continue;
         if (polyPrism && !g.inner && g.z0 >= p.cuts[0].z0 - 0.7 && g.z1 <= p.cuts[0].z1 + 0.7) continue;  // chaflán/arandela del prisma: su Ø no se fabrica por separado
-        if (g.inner && !p.hexes.empty() && std::fabs(2 * std::max(g.r0, g.r1) - 2 * p.hexes[0].af / std::sqrt(3.0)) < 1e-3) continue;  // pared del hueco hexagonal: se acota «entre caras»
+        if (g.inner && !p.hexes.empty() && (std::fabs(2 * std::max(g.r0, g.r1) - p.hexes[0].af) < 1e-3 || std::fabs(2 * std::max(g.r0, g.r1) - 2 * p.hexes[0].af / std::sqrt(3.0)) < 1e-3)) continue;  // pared del hueco hexagonal: se acota «entre caras»
 
         if (g.kind != Seg::Plane && inWin(g.z0, g.z1)) continue;
         if (g.cut) continue;   // detalle: este Ø sale en la vista principal (ISO 129-1 §5.1: cada cota una sola vez)
@@ -1016,6 +1071,43 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
                 if (!covered) addDia(q.r, g.inner, q.z, q.z + (e ? -1 : 1) * 0.5 * (g.z1 - g.z0));
             }
         }
+    }
+    for (int i = 0; i < n; i++) {   // garganta redonda (arco cóncavo exterior no tangente): Ø del fondo (ISO 129-1 §5.1); el R se acota con directriz
+        const Seg& g = p.segs[i];
+        if (g.kind != Seg::Arc || g.inner || soft[i] || inWin(g.z0, g.z1) || g.mr > std::min(g.r0, g.r1) - kEps || g.mr < kEps) continue;
+        addDia(g.mr, false, g.z0, g.z1);
+    }
+    for (int i = 0; i < n; i++) {   // garganta redonda interior (pista de rodamiento): Ø del fondo; el R va con directriz
+        const Seg& g = p.segs[i];
+        if (g.kind != Seg::Arc || !g.inner || soft[i] || inWin(g.z0, g.z1) || g.mr < std::min(g.r0, g.r1) + kEps) continue;
+        addDia(std::max(g.r0, g.r1), true, g.z0, g.z1);
+    }
+    {   // cabeza abombada/ojival/cónica cuyo Ø máximo es un extremo (arco, cono o chaflán de borde) sobre el plano de apoyo: sin banda cilíndrica no se acotaba y falta para fabricarla (ISO 129-1 §4.1)
+        double rOut = 0;
+        auto bulge = [&](const Seg& g) { return g.kind == Seg::Arc && !g.inner && g.r0 > kEps && g.r1 > kEps && g.cz > g.z0 + kEps && g.cz < g.z1 - kEps && g.mr > g.cr && g.cr + g.rad > std::max(g.r0, g.r1) + kEps; };   // arco convexo cuyo ecuador (Ø máximo real, p. ej. el canto redondeado de una cabeza) cae dentro del arco, no en un extremo
+        for (auto& g : p.segs) if (!g.inner) rOut = std::max({rOut, std::max(g.r0, g.r1), bulge(g) ? g.cr + g.rad : 0.0});
+        for (int i = 0; i < n; i++) {
+            const Seg& g = p.segs[i];
+            if (g.kind == Seg::Plane || g.inner || inWin(g.z0, g.z1) || (g.kind == Seg::Line && near(g.r0, g.r1))) continue;
+            for (int e = 0; e < 2; e++) {
+                Pt q = endPt(g, e);
+                if (q.r < rOut - kEps || q.r < kEps) continue;
+                bool ya = false; for (auto& dq : done) if (!dq.inner && near(dq.r, q.r)) ya = true;
+                if (ya) continue;   // ISO 129-1 §4.1: el Ø máximo ya acotado en su banda cilíndrica no se repite en su chaflán de borde
+                addDia(q.r, false, q.z, q.z + (q.z >= endPt(g, 1 - e).z ? 1 : -1) * 0.6);
+            }
+            if (bulge(g) && g.cr + g.rad >= rOut - kEps) {
+                bool ya = false; for (auto& dq : done) if (!dq.inner && std::fabs(dq.r - (g.cr + g.rad)) < std::max(0.02, 0.01 * dq.r)) ya = true;   // ya hay una cota del mismo Ø (a la centésima) o de uno a <1 %: un abombado de décimas no es una medida de fabricación y su cota quedaba lejos de su sitio
+                if (!ya) addDia(g.cr + g.rad, false, g.cz, g.cz + 0.6);
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {   // punta cónica que arranca en un rebaje (no en un taladro de su Ø): el ángulo solo no la define, falta el diámetro de la base
+        const Seg& g = p.segs[i];
+        if (!g.inner || soft[i] != 1 || g.kind != Seg::Line || std::min(g.r0, g.r1) > kEps) continue;
+        const int e = g.r0 > g.r1 ? 0 : 1;
+        int eo, j = neighbour(p, i, e, eo);
+        if (!p.hexes.empty() && j >= 0 && p.segs[j].kind == Seg::Plane) { const Pt q = endPt(g, e); addDia(q.r, true, q.z, q.z + (e ? -1 : 1) * 0.5 * (g.z1 - g.z0)); }
     }
     // diámetro de arcos duros / extremos de acuerdos que no estén acotados: no se añaden (se leen del contorno + radio)
 
@@ -1034,39 +1126,54 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         return t0 <= t1;
     };
     std::vector<LBox> leaderBoxes;  // rótulos de directriz ya colocados (evita solapes)
+    if (polyPrism) for (auto& bx : leadBox) leaderBoxes.push_back({bx[0] - bx[1] / 2 - 0.5, bx[2] + 0.5, bx[0] + bx[1] / 2 + 0.5, bx[2] + kTxt + 1.8});   // brida de cabeza/tuerca hexagonal: el rótulo de Ø con directriz tampoco se pisa (en otras piezas cambiaría la decisión de vista de detalle)
+    LBox cutDim{1e9, 1e9, -1e9, -1e9};   // línea de esa cota: ningún rótulo se apoya en ella (las directrices sí pueden cruzarla)
+    if (!polyPrism && !p.cuts.empty()) {   // la cota de longitud del primer rasgo va encima de la vista: su valor queda reservado
+        const Cut& c = p.cuts[0];
+        if (c.z1 - c.z0 >= kMinFeat && !(c.z0 < kEps && c.z1 > p.length - kEps)) {
+            const double xm = 0.5 * (X(c.z0) + X(c.z1)), w = textW(fmt(c.z1 - c.z0), kTxt) / 2 + 0.5, y = Y(rmax) + 9;
+            leaderBoxes.push_back({xm - w, y - 0.5, xm + w, y + kTxt + 0.5});
+            cutDim = {X(c.z0), y - 1.5, X(c.z1), y - 0.5};
+        }
+    }
     // coloca el rótulo en la primera posición libre (filas y desplazamiento horizontal); false si no hay hueco
-    auto placeLeader = [&](double px, double py, const std::string& label) {
+    auto placeLeader = [&](double px, double py, const std::string& label, bool leftFirst = false) {
         double tw = textW(label, kTxt) + 1, xmax = d.sheetW - 10 - 5;
-        for (int k = 0; k < 24; k++) {
-            double tx = px + 6 + 3 * (k / 2), ty = Y(rmax) + 5 + ((leaderIdx + k) % 2) * 6;
-            if (tx + tw > xmax) break;
+        for (int k = 0; k < 48; k++) {
+            const bool left = (k >= 24) != leftFirst;   // sin hueco a la derecha (rasgo en el extremo derecho): rótulo hacia la izquierda
+            const double off = 6 + 3 * ((k % 24) / 2);
+            double tx = left ? px - off - tw : px + off, ty = Y(rmax) + 5 + ((leaderIdx + k) % 2) * 6;
+            if (left ? tx < 25 : tx + tw > xmax) continue;
             LBox b{tx - 0.5, ty - 0.5, tx + tw + 0.5, ty + kTxt + 1.5};
             bool free = true;
             for (auto& o : leaderBoxes) free &= !(b.x0 < o.x1 && o.x0 < b.x1 && b.y0 < o.y1 && o.y0 < b.y1);
-            for (auto& o : leaderBoxes) free &= !segBox(px, py, tx, ty, o);       // la directriz nueva no cruza rótulos ya puestos
+            free &= !(b.x0 < cutDim.x1 && cutDim.x0 < b.x1 && b.y0 < cutDim.y1 && cutDim.y0 < b.y1);
+            const double kx = left ? tx + tw : tx;   // codo de la línea de referencia
+            for (auto& o : leaderBoxes) free &= !segBox(px, py, kx, ty, o);       // la directriz nueva no cruza rótulos ya puestos
             for (auto& q : leaderSegs) free &= !segBox(q[0], q[1], q[2], q[3], b);  // ni las anteriores cruzan este rótulo
             if (!free) continue;
             leaderBoxes.push_back(b);
-            leaderSegs.push_back({px, py, tx, ty});
+            leaderSegs.push_back({px, py, kx, ty});
             leaderIdx++;
-            line(d, px, py, tx, ty);
+            line(d, px, py, kx, ty);
             line(d, tx, ty, tx + tw, ty);
-            arrow(d, px, py, tx - px, ty - py);
+            arrow(d, px, py, kx - px, ty - py);
             text(d, tx + 0.5, ty + 0.8, kTxt, label);
             return true;
         }
         return false;
     };
     std::map<std::string, int> labCount, labDrawn;
-    for (int i = 0; i < n; i++) if (soft[i] == 1) labCount[lab[i]]++;
+    for (int i = 0; i < n; i++) if ((soft[i] == 1 || (p.segs[i].kind == Seg::Arc && soft[i] == 0 && p.segs[i].mr > kEps && (p.segs[i].inner ? p.segs[i].mr > std::min(p.segs[i].r0, p.segs[i].r1) + kEps : p.segs[i].mr < std::min(p.segs[i].r0, p.segs[i].r1) - kEps))) && !inWin(p.segs[i].z0, p.segs[i].z1)) labCount[lab[i]]++;
     for (int i = 0; i < n; i++) {
-        if (soft[i] != 1) continue;
         const Seg& g = p.segs[i];
+        const bool gorge = g.kind == Seg::Arc && soft[i] == 0 && g.mr > kEps && (g.inner ? g.mr > std::min(g.r0, g.r1) + kEps : g.mr < std::min(g.r0, g.r1) - kEps);
+        if (soft[i] != 1 && !gorge) continue;
         if (inWin(g.z0, g.z1)) continue;
         double zm = g.kind == Seg::Arc ? g.mz : 0.5 * (g.z0 + g.z1), rm = g.kind == Seg::Arc ? g.mr : 0.5 * (g.r0 + g.r1);
         double px = X(zm), py = Y(rm);
         int cnt = labCount[lab[i]];
-        if (cnt > 3) {  // rasgo repetido: una sola directriz con el nº de repeticiones
+        if (cnt > 1) {  // rasgo repetido: una sola directriz con el nº de repeticiones (ISO 129-1 4.1.2)
             if (!labDrawn[lab[i]]++) placeLeader(px, py, std::to_string(cnt) + "× " + lab[i]);
         } else placeLeader(px, py, lab[i]);
         double v = g.kind == Seg::Arc ? g.rad : g.z1 - g.z0;
@@ -1074,8 +1181,30 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         d.dims.push_back({g.kind == Seg::Arc ? "radius" : lab[i].find("×") == std::string::npos ? "angle" : "chamfer", v, lab[i]});
     }
 
+    if (polyPrism) {   // chaflán cónico en las caras de un prisma regular (tuerca, cabeza): «longitud × ángulo con el eje» (ISO 129-1 B.1)
+        const double Rv = p.cuts[0].h / std::cos(M_PI / p.cuts.size());
+        std::vector<std::pair<std::string, const Seg*>> ch;
+        for (int i = 0; i < n; i++) {
+            const Seg& g = p.segs[i];
+            const double dz = g.z1 - g.z0;
+            if (soft[i] || g.kind != Seg::Line || g.inner || dz <= kEps || inWin(g.z0, g.z1)) continue;
+            if (!(g.z0 < kEps || g.z1 > p.length - kEps) || std::fabs(std::max(g.r0, g.r1) - Rv) > 0.02 * Rv || std::fabs(std::min(g.r0, g.r1) - p.cuts[0].h) > 0.06 * p.cuts[0].h) continue;
+            ch.push_back({fmt(dz) + "×" + fnum(std::round(std::atan(std::fabs(g.r1 - g.r0) / dz) * 1800 / M_PI) / 10) + "°", &g});
+        }
+        std::map<std::string, int> done;
+        for (auto& c : ch) {
+            if (done[c.first]++) continue;
+            int cnt = 0;
+            for (auto& o : ch) cnt += o.first == c.first;
+            const Seg& g = *c.second;
+            const std::string t = (cnt > 1 ? std::to_string(cnt) + "× " : std::string()) + c.first;
+            // chaflán de la cara izquierda: el rótulo sale hacia fuera de la vista, lejos de los Ø del cuerpo
+            if (placeLeader(X(0.5 * (g.z0 + g.z1)), Y(0.5 * (g.r0 + g.r1)), t, g.z0 < kEps)) d.dims.push_back({"chamfer", g.z1 - g.z0, c.first});
+        }
+    }
+
     if (nEdge) {
-        std::string w = Tf("{0} roturas de arista menores de 0,3 mm sin acotar (ISO 13715)", {std::to_string(nEdge)});
+        std::string w = Tf("Roturas de arista menores de 0,3 mm sin acotar (ISO 13715): {0}", {std::to_string(nEdge)});
         if (gLoc.imperial) for (const char* q : {"0,3 mm", "0.3 mm"}) { const size_t k = w.find(q); if (k != std::string::npos) { w.replace(k, 6, fmtIn(0.3) + " in"); break; } }   // 0,3 mm = .012 in (ASME Y14.5 §4.3.2)
         d.warnings.push_back(w);
     }
@@ -1138,7 +1267,13 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         // el valor va centrado; si no cabe o lo cruza una línea de referencia, fuera de las flechas en el primer hueco sin líneas
         auto clear = [&](double tx) { for (double u : extX) if (u > tx - 0.4 && u < tx + tw + 0.4) return false; return true; };
         double tx = 0.5 * (xa + xb) - tw / 2;
-        if (!(tw + 1 <= xb - xa && clear(tx))) {
+        bool put = tw + 1 <= xb - xa && clear(tx);
+        for (double off = 1; !put && off < 0.5 * (xb - xa); off += 1)   // antes de sacarlo fuera, correrlo a lo largo de su línea (entre las flechas)
+            for (double q : {-off, off}) {
+                const double c = tx + q;
+                if (c >= xa + 3.5 && c + tw <= xb - 3.5 && clear(c)) { tx = c; put = true; break; }
+            }
+        if (!put) {
             double cand[] = {xb + 4.5, xa - 4.5 - tw, xb + 8.5, xa - 8.5 - tw};
             for (double c : cand) if (clear(c)) { tx = c; break; }
             if (!clear(tx)) tx = xb + 4.5;
@@ -1208,6 +1343,7 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         for (double y : ys) {
             bool dup = false;
             for (double o : ys) if (&o < &y && std::fabs(o - y) < 1e-3) dup = true;
+            if (soloInterior && std::fabs(std::fabs(y) - hy) > 1e-3) continue;   // cortado en toda su altura: las aristas de detrás quedan ocultas por el material seccionado
             if (!dup) line(d, x0, Y(y), x1, Y(y), std::fabs(std::fabs(y) - hy) < 1e-3 ? kThick : kThin);
         }
         line(d, x0, Y(-hy), x0, Y(hy), kThick); line(d, x1, Y(-hy), x1, Y(hy), kThick);
@@ -1232,37 +1368,72 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
         double b = beta(c.ang), cb = std::cos(b), sb = std::sin(b);
         double x0 = X(c.z0), x1 = X(c.z1);
         if (polyPrism) {}
-        else if (c.slot && cb < -0.98) {
-            line(d, x0, Y(c.w / 2), x1, Y(c.w / 2), kThin); line(d, x0, Y(-c.w / 2), x1, Y(-c.w / 2), kThin);
-            line(d, x0, Y(-c.w / 2), x0, Y(c.w / 2), kThin); line(d, x1, Y(-c.w / 2), x1, Y(c.w / 2), kThin);
-            text(d, x0 + 1, Y(c.w / 2) + 1, kTxt, "C" + std::to_string(i + 1));
+        else if (c.slot && (cb < -0.98 || (c.thru && cb > 0.98))) {
+            const double hw = Y(c.w / 2) - Y(0), xa = c.round0 ? x0 + hw : x0, xb = c.round1 ? x1 - hw : x1;
+            line(d, xa, Y(c.w / 2), xb, Y(c.w / 2), kThick); line(d, xa, Y(-c.w / 2), xb, Y(-c.w / 2), kThick);
+            if (c.round0) d.arcs.push_back({xa, Y(0), hw, 90, 270, LineType::Continuous, kThick});
+            else line(d, x0, Y(-c.w / 2), x0, Y(c.w / 2), kThick);
+            if (c.round1) d.arcs.push_back({xb, Y(0), hw, -90, 90, LineType::Continuous, kThick});
+            else line(d, x1, Y(-c.w / 2), x1, Y(c.w / 2), kThick);
+            if (c.round0 || c.round1) {   // ISO 129-1 7.3.3: semicírculo entre paralelas = flecha de radio y «R» sin valor (sale del ancho)
+                const double k = std::sqrt(0.5), tw = textW("R", kTxt);
+                double sg = 0, up = -1, cx = 0, run = 5;   // primer extremo y lado donde el rótulo no pisa contorno ni cotas; si ninguno, el primero
+                for (int q = 0; q < 8; q++) {
+                    const bool e1 = !(q & 1), top = q & 2;
+                    if (e1 ? !c.round1 : !c.round0) continue;
+                    const double g = e1 ? 1 : -1, ex = e1 ? xb : xa, v = top ? 1 : -1, rn = q & 4 ? 2 : 5;
+                    const double tx = ex + g * (hw * k + rn), ty = Y(0) + v * (hw * k + rn);
+                    const LBox bx{std::min(tx, tx + g * (tw + 2)), ty, std::max(tx, tx + g * (tw + 2)), ty + kTxt + 1.2};
+                    bool free = true;
+                    for (auto& l : d.lines) free &= !segBox(l.x1, l.y1, l.x2, l.y2, bx);
+                    if (free || sg == 0) { sg = g; up = v; cx = ex; run = rn; }
+                    if (free) break;
+                }
+                const double px = cx + sg * hw * k, py = Y(0) + up * hw * k, tx = px + sg * run, ty = py + up * run;
+                line(d, px, py, tx, ty); line(d, tx, ty, tx + sg * (tw + 2), ty);
+                arrow(d, px, py, tx - px, ty - py);
+                text(d, sg > 0 ? tx + 1 : tx - tw - 1, ty + 0.8, kTxt, "R");
+            }
+            text(d, x0 + 1, Y(c.w / 2) + 1, kTxt, "K" + std::to_string(i + 1));
+        } else if (c.thru && std::fabs(sb) > 0.98) {   // de canto, la ranura pasante solo muestra sus extremos, ocultos
+            double R = outerRAt(0.5 * (c.z0 + c.z1)); if (R < 0) R = rmax;
+            for (double x : {x0, x1}) line(d, x, Y(-R), x, Y(R), kThin, LineType::Hidden);
+            text(d, x0 + 1, Y(R) + 1.5, kTxt, "K" + std::to_string(i + 1));
         } else if (std::fabs(sb) > 0.98) {
             double sg = sb > 0 ? 1 : -1, yf = Y(sg * c.h);
-            line(d, x0, yf, x1, yf, kThin);
-            text(d, x0 + 1, yf + sg * 1.5 - (sg < 0 ? 3 : 0), kTxt, "C" + std::to_string(i + 1));
+            line(d, x0, yf, x1, yf, kThin, c.slot ? LineType::Hidden : LineType::Continuous);   // fondo de ranura visto de canto: queda tras su pared
+            if (c.slot) {   // los extremos de la ranura, ocultos, desde el fondo hasta la superficie
+                double R = outerRAt(0.5 * (c.z0 + c.z1)); if (R < 0) R = rmax;
+                if (c.z0 > kEps) line(d, x0, yf, x0, Y(sg * R), kThin, LineType::Hidden);
+                if (c.z1 < p.length - kEps) line(d, x1, yf, x1, Y(sg * R), kThin, LineType::Hidden);
+            }
+            text(d, x0 + 1, yf + sg * 1.5 - (sg < 0 ? 3 : 0), kTxt, "K" + std::to_string(i + 1));
         } else if (cb > 0.98) {
             double R = outerRAt(0.5 * (c.z0 + c.z1)); if (R < 0) R = rmax;
             double hw = c.slot ? c.w / 2 : std::sqrt(std::max(0.0, R * R - c.h * c.h));
-            line(d, x0, Y(hw), x1, Y(hw), kThin, LineType::Hidden); line(d, x0, Y(-hw), x1, Y(-hw), kThin, LineType::Hidden);
+            if (!(innerRAt(0.5 * (c.z0 + c.z1)) > 0 && hw > innerRAt(0.5 * (c.z0 + c.z1))))   // en un corte con agujero, lo oculto que cae en el material rayado no se dibuja (ISO 128-34 §5.4)
+            { line(d, x0, Y(hw), x1, Y(hw), kThin, LineType::Hidden); line(d, x0, Y(-hw), x1, Y(-hw), kThin, LineType::Hidden); }
         } else if (cb < -0.98) {
             double R = outerRAt(0.5 * (c.z0 + c.z1)); if (R < 0) R = rmax;
             double hw = std::sqrt(std::max(0.0, R * R - c.h * c.h));
+            const double rin = innerRAt(0.5 * (c.z0 + c.z1));
+            if (rin > 0 && c.h > rin) {} else {   // en un corte con agujero, un plano que no llega a él queda tras el material rayado: no se ve (ISO 128-34 §5.4)
             line(d, x0, Y(hw), x1, Y(hw), kThin); line(d, x0, Y(-hw), x1, Y(-hw), kThin);
             if (!c.slot) {  // el plano termina en una arista: línea fina entre sus bordes (donde no hay cara extrema)
                 if (c.z0 > kEps) line(d, x0, Y(-hw), x0, Y(hw), kThin);
                 if (c.z1 < p.length - kEps) line(d, x1, Y(-hw), x1, Y(hw), kThin);
             }
+            }
         }
-        if (c.z1 - c.z0 < kMinFeat || polyPrism) break;  // rasgo de longitud nula (o prisma: su longitud ya está en la cadena de cotas): no hay cota que dar
-        if (c.z0 < kEps && c.z1 > p.length - kEps) break;  // M8: pasante en toda la longitud: ya es la cota total de la cadena (la nota C1 da su longitud)
-        // cota de longitud del rasgo, sobre la vista
+        // una sola cota de longitud por encima (la del primero; el resto va en las notas). No la hay si el rasgo es de longitud nula, un prisma
+        // (ya está en la cadena) o pasante en toda la longitud (M8: es la cota total; la nota K1 da su longitud). El bucle sigue: los demás rasgos se dibujan
+        if (i || c.z1 - c.z0 < kMinFeat || polyPrism || (c.z0 < kEps && c.z1 > p.length - kEps)) continue;
         double yd = Y(rmax) + 8;
         line(d, x0, Y(rmax) + 1, x0, yd + 2); line(d, x1, Y(rmax) + 1, x1, yd + 2); line(d, x0, yd, x1, yd);
         std::string t = fmt(c.z1 - c.z0);
         arrow(d, x0, yd, 1, 0); arrow(d, x1, yd, -1, 0);
         text(d, 0.5 * (x0 + x1) - textW(t, kTxt) / 2, yd + 1, kTxt, t);
         d.dims.push_back({"length", c.z1 - c.z0, t});
-        break;  // una sola cota de longitud por encima; el resto va en las notas
     }
     // vista transversal (corte por la zona media del primer rasgo) con todos los rasgos que coinciden en z
     int viewIdx = 0;
@@ -1287,31 +1458,43 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
             double aw = std::asin(std::min(1.0, halfW / rr));
             if (inn) { exIn.push_back({th - aw, th + aw}); boreR_ = rr; } else ex_.push_back({th - aw, th + aw});
             double xe = std::sqrt(std::max(0.0, rr * rr - halfW * halfW));
-            if (c.slot) { lineP(th, xe, halfW, hh, halfW); lineP(th, xe, -halfW, hh, -halfW); }
-            lineP(th, hh, -halfW, hh, halfW);
-            std::string tag = "C" + std::to_string(i + 1);
+            if (c.thru) {
+                ex_.push_back({th + M_PI - aw, th + M_PI + aw});
+                lineP(th, -xe, halfW, xe, halfW); lineP(th, -xe, -halfW, xe, -halfW);
+            } else {
+                if (c.slot) { lineP(th, xe, halfW, hh, halfW); lineP(th, xe, -halfW, hh, -halfW); }
+                lineP(th, hh, -halfW, hh, halfW);
+            }
+            std::string tag = "K" + std::to_string(i + 1);
             V2 tp = inn ? P(th, hh + 2, halfW + 3) : P(th, r + 3, c.slot ? halfW + 4 : 0);
             if (!polyPrism) text(d, tp.x - (std::cos(th) < -0.3 ? textW(tag, kTxt) : 0), tp.y - 1, kTxt, tag);
             double other = -1;  // plano opuesto: cota entre caras
             if (!c.slot) for (auto& o : p.cuts) if (&o != &c && !o.slot && near(o.z0, c.z0) && near(o.z1, c.z1) && std::fabs(std::fabs(std::remainder(o.ang - c.ang, 2 * M_PI)) - M_PI) < 1e-3) other = o.h;
             std::string td = fmt(other >= 0 ? c.h + other : (inn ? c.rin : R) + c.h);
-            if (i == 0) {  // cota de profundidad (desde la cara opuesta) y, en chavetero, ancho
+            if (i == 0 && !(polyPrism && c.z1 - c.z0 < 0.3)) {  // cota de profundidad (desde la cara opuesta) y, en chavetero, ancho
                 double yd = inn ? ey - 0.5 * rr : ey - r - 7;
                 V2 fl = P(th, hh, halfW);
                 V2 fo = P(th, -r, 0);
                 // cota paralela a la dirección del rasgo si está alineado con un eje; si no, solo nota
                 if (std::fabs(std::sin(th)) < 1e-6) {
+                    if (!c.thru) {   // la ranura pasante no tiene fondo que acotar
                     double xa = ex + (other >= 0 ? -std::cos(th) * s * other : std::cos(th) > 0 ? -rr : rr), xb = ex + std::cos(th) * hh;
-                    line(d, xa, ey - (other >= 0 ? halfW : inn ? 0 : r), xa, yd - 2); line(d, xb, ey - halfW, xb, yd - 2); line(d, xa, yd, xb, yd);
+                    line(d, xa, ey - (other >= 0 ? halfW : 0), xa, yd - 2); line(d, xb, ey - halfW, xb, yd - 2); line(d, xa, yd, xb, yd);   // la auxiliar nace en el punto acotado
                     bool lr = xa < xb;
-                    arrow(d, xa, yd, lr ? 1 : -1, 0); arrow(d, xb, yd, lr ? -1 : 1, 0);
+                    const double in = lr ? 1 : -1;
+                    if (std::fabs(xb - xa) < 7) {   // sin sitio entre auxiliares: flechas por fuera sobre la línea prolongada (ISO 129-1 5.4.1)
+                        line(d, xa, yd, xa - 4.5 * in, yd); line(d, xb, yd, xb + 4.5 * in, yd);
+                        arrow(d, xa, yd, -in, 0); arrow(d, xb, yd, in, 0);
+                    } else { arrow(d, xa, yd, in, 0); arrow(d, xb, yd, -in, 0); }
                     text(d, 0.5 * (xa + xb) - textW(td, kTxt) / 2, yd - kTxt - 1, kTxt, td);
                     d.dims.push_back({c.slot ? "slot_depth" : "flat_across", other >= 0 ? c.h + other : (inn ? c.rin : R) + c.h, td});
+                    }
                     if (c.slot) {
                         std::string tb = fmt(c.w);
                         double xd = ex + (std::cos(th) > 0 ? (inn ? hh + 6 : r + 7) : (inn ? -hh - 6 : -r - 7));
                         double sgx = std::cos(th) > 0 ? 1 : -1;
-                        line(d, ex + sgx * hh, ey + halfW, xd + sgx * 2, ey + halfW); line(d, ex + sgx * hh, ey - halfW, xd + sgx * 2, ey - halfW);
+                        const double xs = ex + sgx * (c.thru ? xe : hh);
+                        line(d, xs, ey + halfW, xd + sgx * 2, ey + halfW); line(d, xs, ey - halfW, xd + sgx * 2, ey - halfW);
                         line(d, xd, ey - halfW, xd, ey + halfW);
                         arrow(d, xd, ey + halfW, 0, -1); arrow(d, xd, ey - halfW, 0, 1);
                         text(d, sgx > 0 ? xd + 1.5 : xd - textW(tb, kTxt) - 1.5, ey - kTxt / 2, kTxt, tb);
@@ -1344,6 +1527,9 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
             auto arcTo = [&](double a, double b) { if (b - a > 1e-6) d.arcs.push_back({ex, ey, boreR_, a * deg, b * deg, LineType::Continuous, kThick}); };
             for (auto& q : iv) { arcTo(cur, q.first); cur = std::max(cur, q.second); }
             arcTo(cur, TWO);
+        }
+        else if (!polyPrism && innerRAt(zm) > 0) {   // agujero pasante en la sección: su circunferencia
+            d.arcs.push_back({ex, ey, s * innerRAt(zm), 0, 360, LineType::Continuous, kThick});
         }
         if (polyPrism) {  // cilindro de revolución contiguo, visto detrás del prisma
             double Ra = 0;
@@ -1383,6 +1569,46 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
             const double an = p.faceAng0 + k * 3.14159265358979 / p.faceTeeth, c = std::cos(an), sn = std::sin(an);
             line(d, ex + s * p.faceRi * c, ey + s * p.faceRi * sn, ex + s * rmax * c, ey + s * rmax * sn, k % 2 ? 0.25 : 0.35);
         }
+        auto solidAt = [&](double z, double rho) {   // material en (z, ρ): nº impar de cruces del perfil más allá de ρ
+            int n = 0;
+            for (auto& g : p.segs) {
+                if (g.kind != Seg::Line || g.brk || g.z1 - g.z0 < kEps || z < g.z0 || z >= g.z1) continue;
+                if (g.r0 + (g.r1 - g.r0) * (z - g.z0) / (g.z1 - g.z0) > rho + 1e-6) n++;
+            }
+            return n & 1;
+        };
+        auto seen = [&](double rho, double zEdge) {   // arista a z=zEdge visible desde el extremo mirado: nada de material delante (ISO 128-30 §5.3: lo visto, continuo; lo tapado, oculto)
+            const double zEnd = fromRef ? 0 : L, st = fromRef ? -0.25 : 0.25;
+            for (double z = zEdge + st * 0.04; fromRef ? z > zEnd - 1e-9 : z < zEnd + 1e-9; z += st) if (solidAt(std::min(std::max(z, 0.0), L - 1e-3), rho)) return false;
+            return true;
+        };
+        if (!discView) {   // pieza con alma/llanta: aristas circulares de los escalones interiores que se ven desde ese extremo (p. ej. el borde interior de la llanta)
+            std::vector<double> ri;
+            for (auto& g : p.segs) if (g.inner && g.kind == Seg::Line && g.r0 > kEps && near(g.r0, g.r1) && seen(g.r0 - 0.02, fromRef ? g.z0 : g.z1)) {
+                bool dup = false; for (double q : ri) dup |= near(q, g.r0); for (double q : rs) dup |= near(q, g.r0);
+                if (!dup) ri.push_back(g.r0);
+            }
+            std::sort(ri.begin(), ri.end());
+            std::vector<std::pair<double, double>> gap; double kr = 0;   // chavetero del agujero visto de frente: la circunferencia se interrumpe y se dibuja la muesca
+            for (auto& c : p.cuts) if (c.rin > 0 && c.slot && !c.thru && c.z0 < kEps + 0.0 + L && s * c.w > 0) {
+                const double th = beta(c.ang), hw = s * c.w / 2, rr = s * c.rin, aw = std::asin(std::min(1.0, hw / rr)), xe = std::sqrt(std::max(0.0, rr * rr - hw * hw)), hh = s * c.h;
+                gap.push_back({th - aw, th + aw}); kr = c.rin;
+                auto Q = [&](double u, double v) { return V2{ex + std::cos(th) * u - std::sin(th) * v, ey + std::sin(th) * u + std::cos(th) * v}; };
+                V2 a1 = Q(xe, hw), a2 = Q(hh, hw), b1 = Q(xe, -hw), b2 = Q(hh, -hw);
+                line(d, a1.x, a1.y, a2.x, a2.y, kThick); line(d, b1.x, b1.y, b2.x, b2.y, kThick); line(d, a2.x, a2.y, b2.x, b2.y, kThick);
+            }
+            for (size_t k = 0; k < ri.size(); k++) {
+                const double w = k == 0 && p.rholes.empty() ? kThick : 0.25;
+                if (!gap.empty() && near(ri[k], kr)) {
+                    const double TWO = 2 * M_PI, deg = 180 / M_PI; std::vector<std::pair<double, double>> iv;
+                    for (auto& q : gap) { double a0 = std::fmod(q.first + 4 * M_PI, TWO), a1 = a0 + (q.second - q.first); if (a1 > TWO) { iv.push_back({a0, TWO}); iv.push_back({0, a1 - TWO}); } else iv.push_back({a0, a1}); }
+                    std::sort(iv.begin(), iv.end()); double cur = 0;
+                    auto arcTo = [&](double a, double b) { if (b - a > 1e-6) d.arcs.push_back({ex, ey, s * ri[k], a * deg, b * deg, LineType::Continuous, w}); };
+                    for (auto& q : iv) { arcTo(cur, q.first); cur = std::max(cur, q.second); }
+                    arcTo(cur, TWO);
+                } else circle(s * ri[k], w);
+            }
+        }
         if (discView) {  // taladro y escalones interiores vistos desde el extremo: el menor, a trazo grueso
             std::vector<double> ri;
             for (auto& g : p.segs) if (g.inner && g.kind == Seg::Line && g.r0 > kEps && near(g.r0, g.r1)) {
@@ -1402,6 +1628,7 @@ Drawing layoutImpl(const Profile& p, const Meta& meta, const Opt& o) {
                 double hx = ex + s * g.pos[i].x, hy = ey + s * g.pos[i].y;
                 for (auto& h : g.st) {
                     bool vis = fromRef ? h.z0 < kEps : h.z1 > L - kEps;
+                    if (!vis && dist > 1e-3) vis = seen(dist, fromRef ? h.z0 : h.z1);   // taladro del alma visto a través del rebaje
                     d.arcs.push_back({hx, hy, s * h.r, 0, 360, vis ? LineType::Continuous : LineType::Hidden, vis ? kThick : 0.25});
                 }
                 line(d, hx - 3, hy, hx + 3, hy, 0.18, LineType::Center); line(d, hx, hy - 3, hx, hy + 3, 0.18, LineType::Center);
@@ -1524,6 +1751,11 @@ static Profile clipProfile(const Profile& p, double a, double b) {
 
 static Drawing layoutBase(const Profile& p, const Meta& meta) {
     Drawing d = layoutImpl(p, meta, Opt{});
+    if (p.cuts.size() == 1 && p.rholes.empty() && p.sites.empty()) {   // si sin esa reserva cabe más grande y limpio, en la misma hoja
+        Opt ot; ot.tight = true;
+        Drawing t = layoutImpl(p, meta, ot);
+        if (t.scale > d.scale && t.sheetW <= d.sheetW && findOverlaps(t).empty()) d = std::move(t);
+    }
     if (findOverlaps(d).empty()) return d;
     // zona densa: vista de detalle ampliada de la ventana más pequeña que deja legible vista principal y detalle
     std::vector<double> zs{0, p.length};
@@ -1537,6 +1769,9 @@ static Drawing layoutBase(const Profile& p, const Meta& meta) {
             size_t j = i;
             while (j + 1 < zs.size() && zs[j + 1] - zs[i] <= f * p.length + kEps) j++;
             if (j < i + 3) continue;
+            // la ventana no puede dejar fuera solo el chaflán o redondeo de un extremo: el borde del detalle parecería la cara y las longitudes saldrían cortas
+            auto cylIn = [&](double x0, double x1) { for (auto& g : p.segs) if (!g.inner && g.kind == Seg::Line && near(g.r0, g.r1) && g.z0 < x1 - kEps && g.z1 > x0 + kEps) return true; return false; };
+            if ((zs[i] > kEps && !cylIn(0, zs[i])) || (zs[j] < p.length - kEps && !cylIn(zs[j], p.length))) continue;
             Opt om; om.wz0 = zs[i]; om.wz1 = zs[j];
             if (findOverlaps(layoutImpl(p, meta, om)).empty() && (ws.empty() || ws.back().a != zs[i] || ws.back().b != zs[j])) ws.push_back({zs[i], zs[j]});
         }
@@ -1559,14 +1794,19 @@ static Drawing layoutBase(const Profile& p, const Meta& meta) {
         }
 fallback:
     if (found) return best;
-    for (double ms : {2.0, 5.0}) {  // sin ventana única: se agranda la escala con una hoja mayor
+    for (double ms : {2.0, 5.0, 10.0}) {  // sin ventana única: se agranda la escala con una hoja mayor
         if (ms <= d.scale) continue;
         Opt os; os.minS = ms;
         Drawing e = layoutImpl(p, meta, os);
-        if (e.scale >= ms && findOverlaps(e).empty()) return e;
+        if (e.scale >= ms && (ms < 10 || e.sheetW <= std::max(d.sheetW, 420.0)) && findOverlaps(e).empty()) return e;   // 10:1 solo en piezas diminutas: sin pasar de A3
     }
     Opt od; od.dense = true;
-    return layoutImpl(p, meta, od);
+    Drawing r = layoutImpl(p, meta, od);
+    if (findOverlaps(r).empty()) {   // sin solapes reales no se avisa de zona densa
+        const std::string w = T("Zona muy densa: algunas cotas se solapan; amplía con el zoom para leerlas.");
+        r.warnings.erase(std::remove(r.warnings.begin(), r.warnings.end(), w), r.warnings.end());
+    }
+    return r;
 }
 
 Drawing layout(const Profile& p0, const Meta& meta) {
@@ -1605,6 +1845,8 @@ Drawing layout(const Profile& p0, const Meta& meta) {
     Drawing d = layoutBase(p, meta);
     gBrk = {-1, 0};
     mergeNearParallel(d);
+    if (p.length > 0 && p.length < 1.0) d.warnings.push_back(T("Pieza de menos de 1 mm: ¿unidades del STEP distintas de mm (p. ej. µm)?"));
+    if (p.length > 10000.0) d.warnings.push_back(T("Pieza de más de 10 m: ¿unidades del STEP distintas de mm (p. ej. m)?"));
     return d;
 }
 }  // namespace diedro

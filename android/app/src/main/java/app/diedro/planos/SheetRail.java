@@ -66,7 +66,7 @@ class SheetRail extends ScrollView {
         items.clear();
         for (String l : r.split("\n")) {
             String[] q = l.split("\t", -1);
-            if (q.length >= 4 && q[0].equals("HOJA")) items.add(new String[]{q[2], q[2].equals("inspect") ? I18n.tr("Tabla de inspección") : q[3]});
+            if (q.length >= 4 && q[0].equals("HOJA")) items.add(new String[]{q[2], q[2].equals("inspect") ? I18n.tr("Tabla de inspección") : q[2].equals("asm") || q[2].equals("cut") ? I18n.tr(q[3]) : q[3]});
         }
         cur = 0;
         choose = false;

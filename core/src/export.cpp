@@ -136,14 +136,20 @@ void hatchEnt(Dxf& d, const std::vector<const Poly*>& loops) {
     d.g(75, "0"); d.g(76, "1"); d.g(52, loops[0]->hdir < 0 ? 90.0 : 0.0); d.g(41, loops[0]->hatch / 3.175); d.g(77, "0");
     d.g(78, "1"); d.g(53, 45.0); d.g(43, 0.0); d.g(44, 0.0); d.g(45, -2.2450640303); d.g(46, 2.2450640303); d.g(79, "0"); d.g(98, "0");
 }
-}  // namespace
-
-std::string toDxf(const Drawing& dr0, bool shade) {
-    Drawing dr = dr0; mergeHidden(dr.lines);
+// DXF a tamaño real: la hoja entera se divide por la escala principal (geometría 1:1; marco, textos y trazos crecen con ella). NORMAS_G9.
+void toReal(Drawing& d) {
+    const double s = d.scale > 0 ? d.scale : 1;
+    for (auto& l : d.lines) { l.x1 /= s; l.y1 /= s; l.x2 /= s; l.y2 /= s; }
+    for (auto& a : d.arcs) { a.cx /= s; a.cy /= s; a.r /= s; }
+    for (auto& t : d.texts) { t.x /= s; t.y /= s; t.height /= s; }
+    for (auto& p : d.polys) { for (auto& v : p.pts) { v.first /= s; v.second /= s; } if (p.hatch > 0) p.hatch /= s; }
+    d.sheetW /= s; d.sheetH /= s; d.scale = 1;
+}
+std::string writeDxf(const Drawing& dr, bool shade, double k) {   // dr ya en mm reales; k = mm de modelo por mm de papel (largo de los trazos)
     Dxf d;
     // tablas propias (LTYPE, LAYER) con los handles siguientes a los del esqueleto
-    ltype(d, "HIDDEN", "Hidden __ __ __", {kHid, -kHidGap});
-    ltype(d, "CENTER", "Center ____ _ ____ _", {kCen, -kCenGap, kCenGap, -kCenGap});
+    ltype(d, "HIDDEN", "Hidden __ __ __", {kHid * k, -kHidGap * k});
+    ltype(d, "CENTER", "Center ____ _ ____ _", {kCen * k, -kCenGap * k, kCenGap * k, -kCenGap * k});
     const std::string lt = d.o.str(); d.o.str("");
     layer(d, "CONTORNO", 7, "Continuous", 50); layer(d, "FINA", 3, "Continuous", 25); layer(d, "OCULTA", 5, "HIDDEN", 25); layer(d, "EJES", 1, "CENTER", 18);
     layer(d, "TEXTO", 7, "Continuous", 18); layer(d, "FLECHAS", 7, "Continuous", 25); layer(d, "SOMBREADO", -8, "Continuous", 5); layer(d, "RAYADO", 8, "Continuous", 13);
@@ -186,18 +192,30 @@ std::string toDxf(const Drawing& dr0, bool shade) {
     rep("@HS@", hb); rep("@NL@", "10"); rep("@LTYPES@", lt); rep("@LAYERS@", ly); rep("@ENTS@", d.o.str());
     return r;
 }
+}  // namespace
 
-// Varias hojas en un solo DXF: una al lado de otra, separadas 50 mm.
+std::string toDxf(const Drawing& dr0, bool shade) {
+    Drawing dr = dr0; mergeHidden(dr.lines);
+    const double k = dr.scale > 0 ? 1 / dr.scale : 1;
+    toReal(dr);
+    return writeDxf(dr, shade, k);
+}
+
+// Varias hojas en un solo DXF: una al lado de otra, separadas 50 mm de papel, cada una a tamaño real.
 std::string toDxfMulti(const std::vector<Drawing>& pages, bool shade) {
-    Drawing all; all.sheetW = 0; all.sheetH = 0; double ox = 0; int k = 0;
-    for (const Drawing& d : pages) {
+    Drawing all; all.sheetW = 0; all.sheetH = 0; double ox = 0, k0 = 0; int k = 0;
+    for (Drawing d : pages) {
+        mergeHidden(d.lines);
+        const double kk = d.scale > 0 ? 1 / d.scale : 1;
+        k0 = k ? std::min(k0, kk) : kk;
+        toReal(d);
         for (Line l : d.lines) { l.x1 += ox; l.x2 += ox; all.lines.push_back(l); }
         for (Arc a : d.arcs) { a.cx += ox; all.arcs.push_back(a); }
         for (Text t : d.texts) { t.x += ox; all.texts.push_back(t); }
         for (Poly p : d.polys) { for (auto& v : p.pts) v.first += ox; if (p.hatch > 0) p.hid += k * 1000000; all.polys.push_back(p); }
-        all.sheetH = std::max(all.sheetH, d.sheetH); ox += d.sheetW + 50; all.sheetW = ox - 50; k++;
+        all.sheetH = std::max(all.sheetH, d.sheetH); all.sheetW = ox + d.sheetW; ox += d.sheetW + 50 * kk; k++;
     }
-    return toDxf(all, shade);
+    return writeDxf(all, shade, k ? k0 : 1);
 }
 
 // ---- SVG ----

@@ -6,7 +6,8 @@
     <application android:label="Diedro" android:icon="@mipmap/ic_launcher" android:theme="@style/Theme.Diedro" android:allowBackup="false" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true">
         <meta-data android:name="io.flutter.embedding.android.EnableFlutterGPU" android:value="true"/>
         <meta-data android:name="io.flutter.embedding.android.EnableImpeller" android:value="true"/>
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density">
+        <!-- targetSdk 36: sin esto Android 16 no llama a onBackPressed y Atrás cierra la app. -->
+        <activity android:name=".MainActivity" android:enableOnBackInvokedCallback="false" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/><action android:name="android.intent.action.SEND"/>

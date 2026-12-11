@@ -79,7 +79,7 @@ void main(List<String> args) async {
       ],
       language: Language.cpp,
       std: 'c++17',
-      defines: {'UNORDERED': null, 'HAVE_UNORDERED_MAP': '1', 'LASZIPDLL_EXPORTS': null},
+      defines: {'UNORDERED': null, 'HAVE_UNORDERED_MAP': '1'},
       flags: ['-Wno-deprecated-declarations', '-Wno-#pragma-messages', '-w'],
       libraries: [...libNames, if (code.targetOS == OS.android) ...['m', 'log']],
       libraryDirectories: ['$occt/lib'],
